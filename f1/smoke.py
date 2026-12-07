@@ -4,7 +4,7 @@ import math
 import numpy as np
 
 from fluid import (advect, maccormack, curl, confine, forces, edge_fade, divergence, jacobi,
-                   subtract_gradient, car_obstacle, particles_step, light_volume)
+                   subtract_gradient, car_obstacle, particles_step, light_volume, turbulence, swirl_field)
 
 
 class Smoke:
@@ -30,16 +30,19 @@ class Smoke:
         self.next = 0
         self.rng = np.random.default_rng(seed)
         # look
-        self.sigma = 2.0          # extinction per unit density per metre
+        self.sigma = 1.5          # extinction per unit density per metre
         self.vort = 6.0
         self.push = 3000.0
         self.heat = 8.0
-        self.alpha = 1.0          # lift per unit of heat
-        self.beta = 0.12
-        self.wind = (0.5, -0.7)  # m/s, x and z
+        self.alpha = 1.8          # lift per unit of heat
+        self.beta = 0.04
+        self.wind = (0.5, -1.0)  # m/s, x and z
+        self.swirl = swirl_field()
+        self.swirl_amp = 1.6      # m/s^2 of stirring
+        self.time = 0.0
         self.relax_tau = 5.0
-        self.cool_tau = 2.2
-        self.fade_tau = 7.0
+        self.cool_tau = 3.0
+        self.fade_tau = 5.5
         self.jacobi_iters = 40
 
     # ---- particles -------------------------------------------------------
@@ -78,6 +81,13 @@ class Smoke:
             advect(f0, f, u0, v0, w0, s)
         curl(u, v, w, self.wx, self.wy, self.wz, self.mag, 0.5 / h)
         confine(u, v, w, self.wx, self.wy, self.wz, self.mag, self.vort, h, dt, self.rho, 0.3)
+        # eddies 1.5 m or so across, drifting up and downwind
+        n = self.swirl.shape[0]
+        cs = h / (6.0 / n)
+        tt = self.time
+        turbulence(u, v, w, self.swirl, cs, -self.wind[0] * tt / 6.0 * n, -0.5 * tt / 6.0 * n,
+                   -self.wind[1] * tt / 6.0 * n, self.swirl_amp, dt)
+        self.time += dt
         relax = 1 - math.exp(-dt / self.relax_tau)
         forces(u, v, w, self.rho, self.temp, dt, self.alpha, self.beta, self.wind[0], self.wind[1], relax,
                math.exp(-dt / self.cool_tau), math.exp(-dt / self.fade_tau), 25.0)

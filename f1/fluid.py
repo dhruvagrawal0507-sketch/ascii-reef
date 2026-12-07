@@ -372,3 +372,53 @@ def light_volume(rho, out, sigma, h, key, fill, back, amb, tail_pos, tail_col, t
                     out[i, j, k, c] = albedo * (key[c] * t_key + fill[c] * t_fill + back[c] * t_back
                                                 + tail_col[c] * tl * (0.3 + 0.7 * t_back)
                                                 + amb[c] * inner)
+
+
+@njit(parallel=True, fastmath=True)
+def turbulence(u, v, w, F, cs, ox, oy, oz, amp, dt):
+    """Stirs the air with a smooth, swirling field F (periodic, n^3 x 3)
+    that drifts through the box, so smoke keeps tumbling instead of settling
+    into flat sheets. cs: noise texels per grid cell."""
+    nx, ny, nz = u.shape
+    n = F.shape[0]
+    for i in prange(nx):
+        for j in range(ny):
+            for k in range(nz):
+                x = i * cs + ox
+                y = j * cs + oy
+                z = k * cs + oz
+                fx, fy, fz = math.floor(x), math.floor(y), math.floor(z)
+                tx, ty, tz = x - fx, y - fy, z - fz
+                x0 = int(fx) % n
+                y0 = int(fy) % n
+                z0 = int(fz) % n
+                x1 = (x0 + 1) % n
+                y1 = (y0 + 1) % n
+                z1 = (z0 + 1) % n
+                for c in range(3):
+                    a = (F[x0, y0, z0, c] * (1 - tx) + F[x1, y0, z0, c] * tx) * (1 - ty) \
+                        + (F[x0, y1, z0, c] * (1 - tx) + F[x1, y1, z0, c] * tx) * ty
+                    b = (F[x0, y0, z1, c] * (1 - tx) + F[x1, y0, z1, c] * tx) * (1 - ty) \
+                        + (F[x0, y1, z1, c] * (1 - tx) + F[x1, y1, z1, c] * tx) * ty
+                    val = (a * (1 - tz) + b * tz) * amp * dt
+                    if c == 0:
+                        u[i, j, k] += val
+                    elif c == 1:
+                        v[i, j, k] += val
+                    else:
+                        w[i, j, k] += val
+
+
+def swirl_field(n=32, seed=3):
+    """Curl of a smooth random vector potential: a periodic, divergence-free
+    field of eddies, unit rms."""
+    rng = np.random.default_rng(seed)
+    k = np.fft.fftfreq(n) * n
+    kx, ky, kz = np.meshgrid(k, k, k, indexing="ij")
+    kk = np.sqrt(kx ** 2 + ky ** 2 + kz ** 2)
+    filt = np.exp(-((kk - 3.0) / 1.5) ** 2)
+    A = [np.real(np.fft.ifftn(np.fft.fftn(rng.normal(0, 1, (n, n, n))) * filt)) for _ in range(3)]
+    d = lambda f, ax: (np.roll(f, -1, ax) - np.roll(f, 1, ax)) / 2
+    F = np.stack([d(A[2], 1) - d(A[1], 2), d(A[0], 2) - d(A[2], 0), d(A[1], 0) - d(A[0], 1)], -1)
+    F /= np.sqrt((F ** 2).mean() * 3)
+    return F.astype(np.float32)

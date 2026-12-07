@@ -2,3 +2,4 @@ build/
 .DS_Store
 *.wav
 promo/
+__pycache__/

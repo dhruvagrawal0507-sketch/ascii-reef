@@ -40,6 +40,17 @@ def atlas(cw, ch, chars=CHARS):
     return uniq, np.stack(masks)
 
 
+OUTLINE = "_-=/\\|()[]<>^v.,'`:;#%@o"
+
+
+def _blur_batch(p):
+    """blur_small on a stack of cells."""
+    q = np.pad(p, ((0, 0), (1, 1), (1, 1)))
+    k = (0.25, 0.5, 0.25)
+    h = q[:, :, :-2] * k[0] + q[:, :, 1:-1] * k[1] + q[:, :, 2:] * k[2]
+    return h[:, :-2] * k[0] + h[:, 1:-1] * k[1] + h[:, 2:] * k[2]
+
+
 def blur_small(m):
     """A 3x3 blur, zero outside the cell."""
     p = np.pad(m, 1)
@@ -59,7 +70,40 @@ def blur_small_cells(lum, rows, cols, ch, cw):
 
 
 def blur(img, r):
-    """Separable box blur, three passes (close to a gaussian)."""
+    """Separable box blur, three passes (close to a gaussian). Wide blurs are
+    done on a smaller copy of the picture and scaled back up (the same result
+    to the eye, many times faster)."""
+    img = np.asarray(img, np.float32)
+    f = 1
+    while r // (f * 2) >= 2 and img.shape[0] % (f * 2) == 0 and img.shape[1] % (f * 2) == 0:
+        f *= 2
+    if f > 1:
+        H, W = img.shape[:2]
+        small = img.reshape(H // f, f, W // f, f, *img.shape[2:]).mean((1, 3))
+        b = _box3(small, max(r // f, 1))
+        return _upscale(b, f)
+    return _box3(img, r)
+
+
+def _upscale(x, f):
+    """Bilinear upscale by a whole factor f (pixel centres kept aligned)."""
+    H, W = x.shape[:2]
+    def axis(n):
+        c = (np.arange(n * f) + 0.5) / f - 0.5
+        i0 = np.clip(np.floor(c).astype(np.int64), 0, n - 1)
+        i1 = np.clip(i0 + 1, 0, n - 1)
+        w = np.clip(c - np.floor(c), 0, 1).astype(np.float32)
+        w = np.where(c < 0, 0, w)
+        return i0, i1, w
+    y0, y1, wy = axis(H)
+    x0, x1, wx = axis(W)
+    sh = (-1,) + (1,) * (x.ndim - 1)
+    rows = x[y0] * (1 - wy.reshape(sh)) + x[y1] * wy.reshape(sh)
+    sh2 = (1, -1) + (1,) * (x.ndim - 2)
+    return (rows[:, x0] * (1 - wx.reshape(sh2)) + rows[:, x1] * wx.reshape(sh2)).astype(np.float32)
+
+
+def _box3(img, r):
     out = img.astype(np.float32)
     for _ in range(3):
         for ax in (0, 1):
@@ -72,7 +116,7 @@ def blur(img, r):
 
 
 class Asciifier:
-    def __init__(self, W, H, cw, ch, haze=0.16, glow=0.35, max_cover=0.30, ink_weight=4.0, edge=0.25, dark=0.04, local=1.5, sat=1.6, ramp=" .:-=+*o%#@"):
+    def __init__(self, W, H, cw, ch, haze=0.16, glow=0.35, max_cover=0.30, ink_weight=4.0, edge=0.25, dark=0.04, local=2.0, sat=1.6, ramp=" .:-=+*o%#@"):
         self.max_cover = max_cover
         self.ink_weight = ink_weight
         self.edge = edge
@@ -86,7 +130,7 @@ class Asciifier:
         self.cw, self.ch = cw, ch
         self.cols, self.rows = W // cw, H // ch
         self.W, self.H = self.cols * cw, self.rows * ch
-        self.chars, self.masks = atlas(cw, ch, CHARS + ramp)
+        self.chars, self.masks = atlas(cw, ch, CHARS + ramp + OUTLINE)
         self.ramp = np.array([self.chars.index(c) for c in ramp])
         G = len(self.chars)
         self.M = self.masks.reshape(G, -1)                 # G x P
@@ -94,10 +138,148 @@ class Asciifier:
         # shapes compared slightly blurred, as the eye sees them from a distance
         self.Mb = np.stack([blur_small(mk) for mk in self.masks]).reshape(G, -1)
         self.Mbn = (self.Mb ** 2).sum(1)
+        # characters for outlines
+        self.outline = np.array([self.chars.index(c) for c in OUTLINE])
+        self.Mb_out = self.Mb[self.outline]
+        self.Mbn_out = self.Mbn[self.outline]
+        # thin characters only, for the car's lines
+        self.line_chars = np.array([self.chars.index(c) for c in "_-=/\\|()[]<>^v.,'`:;"])
+        self.Mb_line = self.Mb[self.line_chars]
+        self.Mbn_line = self.Mbn[self.line_chars]
         self.haze = haze
         self.glow = glow
 
-    def __call__(self, img):
+    def cells(self, x):
+        """H x W (x C) picture -> (cells, pixels per cell (, C))."""
+        rows, cols, ch, cw = self.rows, self.cols, self.ch, self.cw
+        x = x[: self.H, : self.W]
+        if x.ndim == 2:
+            return x.reshape(rows, ch, cols, cw).transpose(0, 2, 1, 3).reshape(rows * cols, -1)
+        return x.reshape(rows, ch, cols, cw, -1).transpose(0, 2, 1, 3, 4).reshape(rows * cols, ch * cw, -1)
+
+    @staticmethod
+    def car_edges(mask, mat, depth, carlum):
+        """Line drawing of the car, per pixel: its outline, the borders between
+        materials (tyre and body, red and navy), jumps in depth (a wheel in front
+        of the body) and sharp changes in its shading."""
+        E = np.zeros(mask.shape, bool)
+        for ax in (0, 1):
+            def nb(x):
+                return np.roll(x, -1, ax)
+            m2 = nb(mask)
+            sil = mask != m2
+            both_ = mask & m2
+            matb = both_ & (mat != nb(mat))
+            dep = both_ & (np.abs(depth - nb(depth)) > 0.25)
+            lum = both_ & (np.abs(carlum - nb(carlum)) > 0.3)
+            e = sil | matb | dep | lum
+            # mark the pixel on the car side (or the nearer one)
+            E |= e & mask
+            E |= np.roll(e & ~mask | (e & (nb(depth) < depth)), 1, ax) & mask
+        return E
+
+    def car_cells(self, g, col, car, mask, trans, mat=None, depth=None):
+        """The car drawn as its own layer, as line art: its outline and the
+        borders of its parts in outline characters, its panels filled lightly
+        by their own shading, in its own colours made bright enough to read;
+        a dark ring round it cuts it out of the smoke behind; smoke in front
+        still covers it. Returns characters, colours and haze per cell."""
+        rows, cols = self.rows, self.cols
+        haze_k = np.ones(rows * cols, np.float32)
+        Mc_all = self.cells(mask.astype(np.float32))
+        cov = Mc_all.mean(1)
+        on = cov >= 0.2
+        cell_bg = np.zeros((rows * cols, 3), np.float32)
+        if not on.any():
+            return g, col, haze_k, cell_bg
+        if mat is None:
+            mat = mask.astype(np.int32)
+        if depth is None:
+            depth = np.zeros(mask.shape, np.float32)
+        carlum = car @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        E = self.car_edges(mask, mat, depth, carlum).astype(np.float32)
+        T_all = self.cells(trans).mean(1)
+        Tq_all = np.clip((T_all - 0.12) / 0.5, 0, 1) * (cov > 0)
+        # the ring: cells next to the car (not on it) are darkened, as much as the car shows there
+        grid = (Tq_all * (cov > 0.05)).reshape(rows, cols)
+        dil = grid.copy()
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                dil = np.maximum(dil, np.roll(np.roll(grid, dy, 0), dx, 1))
+        ring = (dil.reshape(-1) > 0) & ~on
+        k = 1 - 0.7 * dil.reshape(-1)[ring]
+        col = col.copy()
+        g = g.copy()
+        col[ring] *= k[:, None]
+        haze_k[ring] = k
+        idx = np.nonzero(on)[0]
+        Mc = Mc_all[on]
+        Ec = self.cells(E)[on]
+        Cc = self.cells(car)[on]
+        Lc = Cc @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        w = Mc.sum(1, keepdims=True) + 1e-6
+        lc = (Lc * Mc).sum(1) / w[:, 0]
+        cc = (Cc * Mc[:, :, None]).sum(1) / w
+        lo, hi = np.percentile(lc, [5, 97]) if len(lc) > 10 else (0.0, 1.0)
+        ln = np.clip((lc - lo) / max(hi - lo, 0.03), 0, 1)
+        # panels: a light fill by shading, so the lines stand out
+        fill = " .:-=+*o%#"
+        fi = np.array([self.chars.index(c) for c in fill])
+        lev = np.clip(np.round(3 + ln * (len(fill) - 4) + (self.noise[idx] - 0.5) * 0.6), 2, len(fill) - 1)
+        gi = fi[lev.astype(np.int64)]
+        # lines: the outline character that best fits the edge pixels in the cell
+        ep = Ec.sum(1)
+        line = ep >= max(2, 0.06 * Ec.shape[1])
+        if line.any():
+            P = Ec[line] * 0.9
+            Pb = _blur_batch(P.reshape(-1, self.ch, self.cw)).reshape(len(P), -1)
+            err = -2 * (Pb @ self.Mb_line.T) + self.Mbn_line[None, :]
+            gi[line] = self.line_chars[err.argmin(1)]
+        # colour: the car's hue, pushed from grey and lifted toward white, bright on the lines
+        grey = cc.mean(1, keepdims=True)
+        sat = np.clip(grey + (cc - grey) * 2.0, 0, None)
+        hue = sat / np.maximum(sat.max(1, keepdims=True), 1e-4)
+        lum_h = hue @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        lift = np.clip(0.8 - lum_h, 0, 0.6)[:, None]
+        hue = hue * (1 - lift) + lift
+        b = np.where(line, 0.95 + 0.05 * ln, 0.6 + 0.4 * ln)
+        # behind the characters, the panel's own colour, dim: the car reads as a solid thing
+        sat_hue = sat / np.maximum(sat.max(1, keepdims=True), 1e-4)
+        bgc = sat_hue * (0.10 + 0.22 * ln)[:, None]
+        cc = hue * b[:, None]
+        mt = self.cells(mat.astype(np.float32))[on]
+        mo = np.round(np.where(Mc > 0.5, mt, 0)).astype(np.int64)
+        counts = np.stack([(mo == k_).sum(1) for k_ in range(16)], 1)
+        counts[:, 0] = 0
+        mm = counts.argmax(1)
+        from carmesh import TYRE, RIM, INLET, VISOR, DARK, CARBON, HELMET
+        dark = np.isin(mm, (TYRE, CARBON, DARK))
+        grey_c = np.array([0.62, 0.62, 0.68], np.float32)
+        cc[dark] = grey_c * np.where(line[dark], 0.85, 0.35 + 0.3 * ln[dark])[:, None]
+        bgc[dark] = np.array([0.03, 0.03, 0.035], np.float32) * (1 + ln[dark])[:, None]
+        redring = (mm == TYRE) & (hue[:, 0] > 0.9) & (hue[:, 1] < 0.5)
+        cc[redring] = np.array([1.0, 0.15, 0.12], np.float32)
+        rim = mm == RIM
+        cc[rim] = grey_c * (0.45 + 0.55 * ln[rim])[:, None]
+        bgc[rim] = np.array([0.06, 0.06, 0.07], np.float32) * (0.5 + ln[rim])[:, None]
+        hole = np.isin(mm, (INLET, VISOR)) & ~line
+        gi[hole] = 0
+        bgc[hole] = 0
+        hel = mm == HELMET
+        cc[hel] = np.array([0.95, 0.95, 1.0], np.float32) * (0.55 + 0.45 * ln[hel])[:, None]
+        bgc[hel] = np.array([0.25, 0.25, 0.28], np.float32) * (0.5 + 0.5 * ln[hel])[:, None]
+        # through the smoke: the smoke's colour over it, and the smoke's character where it is thick
+        Tq = Tq_all[on]
+        newcol = cc * Tq[:, None] + col[idx] * (1 - Tq[:, None])
+        show = Tq > 0.3
+        g[idx[show]] = gi[show]
+        col[idx] = np.where(show[:, None], newcol, col[idx])
+        haze_k[idx] = 1 - 0.85 * Tq
+        # where the car shows, its panel colour behind the character (partly covered cells less)
+        cell_bg[idx] = bgc * (Tq * np.clip(cov[on] / 0.6, 0, 1) * show)[:, None]
+        return g, col, haze_k, cell_bg
+
+    def __call__(self, img, car=None, mask=None, trans=None, mat=None, depth=None):
         """img: H x W x 3 display-space floats 0..1. Returns the text picture and the characters."""
         cw, ch, cols, rows = self.cw, self.ch, self.cols, self.rows
         img = img[: self.H, : self.W]
@@ -111,7 +293,7 @@ class Asciifier:
         Ci = img.reshape(rows, ch, cols, cw, 3).transpose(0, 2, 1, 3, 4).reshape(rows * cols, -1, 3)
         # stretch the tones of the frame to the full range of characters
         # (levels: from the darkest few percent to the brightest), held steady over time
-        lo, hi = np.percentile(L.mean(1), [3, 99.5])
+        lo, hi = np.percentile(L.mean(1), [3, 98.5])
         if self.levels is None:
             self.levels = np.array([lo, hi])
         else:
@@ -124,8 +306,8 @@ class Asciifier:
         # how bright the character is drawn: bright enough that its ink can carry the cell
         # brightness carried two ways, as in hand-made ASCII art: by how much
         # ink the character has (cover) and by how bright it is drawn (b)
-        cover = self.max_cover * np.power(np.clip(m, 0, 1), 0.9)
-        b = np.clip(0.25 + 0.75 * np.sqrt(np.clip(m, 0, 1)), 0, 1)
+        cover = self.max_cover * np.power(np.clip(m, 0, 1), 1.5)
+        b = np.clip(0.12 + 0.88 * np.clip(m, 0, 1) ** 0.85, 0, 1)
         P = Lb * (cover / np.maximum(m, 1e-4))[:, None]    # the ink pattern wanted, blurred
         # shape: |P - Mb|^2 = |P|^2 - 2 <P,Mb> + |Mb|^2 ; amount of ink: (cover_g - cover)^2
         n = P.shape[1]
@@ -150,11 +332,19 @@ class Asciifier:
         col = np.clip(grey + (col - grey) * self.sat, 0, None)
         peak = col.max(1, keepdims=True)
         col = col / np.maximum(peak, 1e-4) * b[:, None]
+        haze_k = None
+        cell_bg = None
+        if car is not None:
+            g, col, haze_k, cell_bg = self.car_cells(g, col, car, mask, trans, mat, depth)
         ink = self.masks[g]                                # N x ch x cw
         fg = ink[:, :, :, None] * col[:, None, None, :]
         fg = fg.reshape(rows, cols, ch, cw, 3).transpose(0, 2, 1, 3, 4).reshape(self.H, self.W, 3)
         a = ink.reshape(rows, cols, ch, cw).transpose(0, 2, 1, 3).reshape(self.H, self.W)[:, :, None]
         bg = blur(img, max(cw, 3)) * self.haze
+        if haze_k is not None:
+            hk = np.repeat(np.repeat(haze_k.reshape(rows, cols), ch, 0), cw, 1)[:, :, None]
+            bg = bg * hk
+            bg = bg + np.repeat(np.repeat(cell_bg.reshape(rows, cols, 3), ch, 0), cw, 1)
         out = bg * (1 - a) + fg
         if self.glow > 0:
             out = out + blur(fg, cw) * self.glow

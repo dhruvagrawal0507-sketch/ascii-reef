@@ -76,6 +76,7 @@ class Car:
         self.box_half = np.array([2.9, 0.55, 1.0], np.float32)
         self.steer = 0.0
         self.wheel_spin = 0.0
+        self.spin_front = self.spin_rear = self.rate_front = self.rate_rear = 0.0
 
     def fwd(self):
         return np.array([math.cos(self.heading), 0, -math.sin(self.heading)], np.float32)
@@ -104,6 +105,34 @@ class Car:
         self.pivot_vel[:] = 0
         self.steer = -0.45 * direction   # counter-steer
         self.wheel_spin += 60.0 / 30.0
+
+    def routine(self, t, center, loop=36.0, turns=8, cycles=4, swing=0.6, ellipse=(1.4, 0.6), phase=0.0):
+        """Doughnuts that are not all the same: the spin speeds up and slows
+        down `cycles` times a loop, and the point it turns about runs round an
+        ellipse once a turn, so the track it leaves is an oval rather than a
+        circle. Everything repeats exactly after `loop` seconds."""
+        wm = 2 * math.pi * turns / loop               # mean rate of turn
+        wa = swing * wm                                # how far it swings either way
+        Tc = loop / cycles
+        k = 2 * math.pi / Tc
+        self.omega = wm + wa * math.sin(k * t + phase)
+        self.heading = wm * t - wa / k * (math.cos(k * t + phase) - math.cos(phase))
+        a, b = ellipse
+        psi = self.heading
+        self.pivot = np.asarray(center, np.float32) + np.array([a * math.cos(psi), 0, b * math.sin(psi)], np.float32)
+        self.pivot_vel = np.array([-a * math.sin(psi) * self.omega, 0, b * math.cos(psi) * self.omega], np.float32)
+        q = np.array([WHEELBASE / 2 - 0.2, 0, 0.9], np.float32)   # pivot in the car's frame
+        self.center = self.pivot - (self.fwd() * q[0] + self.left() * q[2])
+        # harder spin, more opposite lock
+        fast = (self.omega - (wm - wa)) / max(2 * wa, 1e-6)
+        self.steer = -(0.22 + 0.3 * fast)
+        self.spin_rate = self.omega / wm
+        # wheel turn, whole-loop periodic (the rims have five spokes, so a fifth of a turn repeats)
+        self.spin_front = -1.5 * self.heading
+        self.rate_front = 1.5 * self.omega
+        self.rate_rear = 2 * math.pi * 400 / loop
+        self.spin_rear = -self.rate_rear * t
+        return self.omega / wm
 
     def rear_contacts(self):
         return self.to_world(np.array([[-WHEELBASE / 2 - 0.15, 0.08, TRACK / 2], [-WHEELBASE / 2 - 0.15, 0.08, -TRACK / 2]], np.float32))
