@@ -241,7 +241,7 @@ class Asciifier:
         hue = sat / np.maximum(sat.max(1, keepdims=True), 1e-4)
         lum_h = hue @ np.array([0.2126, 0.7152, 0.0722], np.float32)
         lift = np.clip(0.8 - lum_h, 0, 0.6)[:, None]
-        hue = hue * (1 - lift) + lift
+        hue = hue * (1 - lift) + lift * np.array([0.55, 0.7, 1.0], np.float32)
         b = np.where(line, 0.95 + 0.05 * ln, 0.6 + 0.4 * ln)
         # behind the characters, the panel's own colour, dim: the car reads as a solid thing
         sat_hue = sat / np.maximum(sat.max(1, keepdims=True), 1e-4)
@@ -306,8 +306,8 @@ class Asciifier:
         # how bright the character is drawn: bright enough that its ink can carry the cell
         # brightness carried two ways, as in hand-made ASCII art: by how much
         # ink the character has (cover) and by how bright it is drawn (b)
-        cover = self.max_cover * np.power(np.clip(m, 0, 1), 1.5)
-        b = np.clip(0.12 + 0.88 * np.clip(m, 0, 1) ** 0.85, 0, 1)
+        cover = self.max_cover * np.power(np.clip(m, 0, 1), 0.75)
+        b = np.clip(np.clip(m, 0, 1) ** 0.45, 0, 1)   # ink x brightness ~ proportional to the picture
         P = Lb * (cover / np.maximum(m, 1e-4))[:, None]    # the ink pattern wanted, blurred
         # shape: |P - Mb|^2 = |P|^2 - 2 <P,Mb> + |Mb|^2 ; amount of ink: (cover_g - cover)^2
         n = P.shape[1]

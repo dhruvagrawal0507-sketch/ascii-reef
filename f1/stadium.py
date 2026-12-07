@@ -79,7 +79,7 @@ class Fireworks:
                 bursts.append(dict(
                     t0=t + j * rng.uniform(0.15, 0.5),
                     c=np.array([rng.uniform(-70, 70), rng.uniform(55, 95), rng.uniform(-200, -140)], np.float32),
-                    R=rng.uniform(28, 46),
+                    R=rng.uniform(36, 56),
                     n=int(rng.integers(140, 220)),
                     col=col,
                     seed=int(rng.integers(1 << 30)),

@@ -47,7 +47,7 @@ class Scene:
         self.background = background      # draws the stadium and the fireworks, if given
         self.exposure = 0.75
         # how much smoke comes off the tyres each second at the mean rate of spin
-        self.smoke_rate = 0.55
+        self.smoke_rate = 0.75
         self.car.routine(0.0, self.center, loop=loop)
 
     # ------------------------------------------------------------------ motion
