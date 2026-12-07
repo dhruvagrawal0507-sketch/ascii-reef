@@ -127,7 +127,7 @@ def confine(u, v, w, wx, wy, wz, mag, eps, h, dt, rho, gate):
                 fx = nyv * c - nzv * b
                 fy = nzv * a - nxv * c
                 fz = nxv * b - nyv * a
-                g = min(rho[i, j, k] / gate, 1.0) * 0.8 + 0.2
+                g = min(rho[i, j, k] / gate, 1.0) * 0.95 + 0.05
                 k2 = eps * h * dt * g
                 u[i, j, k] += k2 * fx
                 v[i, j, k] += k2 * fy
@@ -135,7 +135,7 @@ def confine(u, v, w, wx, wy, wz, mag, eps, h, dt, rho, gate):
 
 
 @njit(parallel=True, fastmath=True)
-def forces(u, v, w, rho, temp, dt, alpha, beta, windx, windz, relax, cool, fade):
+def forces(u, v, w, rho, temp, dt, alpha, beta, windx, windz, relax, cool, fade, vmax):
     nx, ny, nz = u.shape
     for i in prange(nx):
         for j in range(ny):
@@ -143,9 +143,15 @@ def forces(u, v, w, rho, temp, dt, alpha, beta, windx, windz, relax, cool, fade)
                 v[i, j, k] += dt * (alpha * temp[i, j, k] - beta * rho[i, j, k])
                 u[i, j, k] += (windx - u[i, j, k]) * relax
                 w[i, j, k] += (windz - w[i, j, k]) * relax
-                v[i, j, k] -= v[i, j, k] * relax
                 temp[i, j, k] *= cool
                 rho[i, j, k] *= fade
+                # a safety net: nothing in this scene moves faster than the tyres spin
+                sp = math.sqrt(u[i, j, k] ** 2 + v[i, j, k] ** 2 + w[i, j, k] ** 2)
+                if sp > vmax:
+                    q = vmax / sp
+                    u[i, j, k] *= q
+                    v[i, j, k] *= q
+                    w[i, j, k] *= q
 
 
 @njit(parallel=True, fastmath=True)
@@ -254,7 +260,7 @@ def car_obstacle(u, v, w, rho, ox, oy, oz, h, px, pz, omega, cx, cy, cz, cs, sn,
 
 
 @njit(fastmath=True)
-def particles_step(pos, vel, age, life, mass, alive, u, v, w, rho, temp, ox, oy, oz, h, dt, tau_drag, tau_dep, heat):
+def particles_step(pos, vel, age, life, mass, alive, u, v, w, rho, temp, ox, oy, oz, h, dt, tau_drag, tau_dep, heat, push):
     """Particles follow the air with a lag; as they go they hand their smoke
     (and their heat) to the grid. Serial: deposits from many particles land in
     the same cells."""
@@ -310,7 +316,7 @@ def particles_step(pos, vel, age, life, mass, alive, u, v, w, rho, temp, ox, oy,
                     rho[i + a, j + b, k + c] += q
                     temp[i + a, j + b, k + c] += q * heat
                     # the spray pushes the air it goes into
-                    s = wa * wb * wc * min(dm * 400.0, 0.5)
+                    s = wa * wb * wc * min(dm * push, 0.6)
                     u[i + a, j + b, k + c] += (vel[p, 0] - u[i + a, j + b, k + c]) * s
                     v[i + a, j + b, k + c] += (vel[p, 1] - v[i + a, j + b, k + c]) * s
                     w[i + a, j + b, k + c] += (vel[p, 2] - w[i + a, j + b, k + c]) * s

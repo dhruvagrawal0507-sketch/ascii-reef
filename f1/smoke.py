@@ -31,12 +31,14 @@ class Smoke:
         self.rng = np.random.default_rng(seed)
         # look
         self.sigma = 2.0          # extinction per unit density per metre
-        self.vort = 5.0
-        self.alpha = 0.08          # lift per unit of heat
+        self.vort = 6.0
+        self.push = 3000.0
+        self.heat = 8.0
+        self.alpha = 1.0          # lift per unit of heat
         self.beta = 0.12
-        self.wind = (0.9, -1.1)  # m/s, x and z
+        self.wind = (0.5, -0.7)  # m/s, x and z
         self.relax_tau = 5.0
-        self.cool_tau = 1.0
+        self.cool_tau = 2.2
         self.fade_tau = 7.0
         self.jacobi_iters = 40
 
@@ -65,20 +67,20 @@ class Smoke:
         s = dt / h
         u, v, w = self.u, self.v, self.w
         particles_step(self.pos, self.vel, self.age, self.life, self.mass, self.alive, u, v, w,
-                       self.rho, self.temp, o[0], o[1], o[2], h, dt, 0.12, 0.35, 1.0)
+                       self.rho, self.temp, o[0], o[1], o[2], h, dt, 0.12, 0.35, self.heat, self.push)
         if car is not None:
             self._obstacle(car)
         # velocity: advect (MacCormack), then forces, then make it divergence free
+        # plain semi-Lagrangian for the velocity: stable at any step; the
+        # sharper scheme is kept for the smoke itself
         u0, v0, w0 = u.copy(), v.copy(), w.copy()
         for f, f0 in ((u, u0), (v, v0), (w, w0)):
-            advect(f0, self.t0, u0, v0, w0, s)
-            advect(self.t0, self.t1, u0, v0, w0, -s)
-            maccormack(f0, self.t0, self.t1, f, u0, v0, w0, s)
+            advect(f0, f, u0, v0, w0, s)
         curl(u, v, w, self.wx, self.wy, self.wz, self.mag, 0.5 / h)
         confine(u, v, w, self.wx, self.wy, self.wz, self.mag, self.vort, h, dt, self.rho, 0.3)
         relax = 1 - math.exp(-dt / self.relax_tau)
         forces(u, v, w, self.rho, self.temp, dt, self.alpha, self.beta, self.wind[0], self.wind[1], relax,
-               math.exp(-dt / self.cool_tau), math.exp(-dt / self.fade_tau))
+               math.exp(-dt / self.cool_tau), math.exp(-dt / self.fade_tau), 25.0)
         if car is not None:
             self._obstacle(car)
         self.project()

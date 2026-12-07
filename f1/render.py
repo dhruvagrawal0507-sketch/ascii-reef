@@ -48,9 +48,49 @@ def _hash(x, y):
     return (h & 0xFFFF) / 65536.0
 
 
+def detail_noise(n=64, seed=7):
+    """A tileable 3D noise of two scales, mean 1, for the fine texture the grid is too coarse to carry."""
+    rng = np.random.default_rng(seed)
+    out = np.zeros((n, n, n), np.float32)
+    k = np.fft.fftfreq(n) * n
+    kk = np.sqrt(k[:, None, None] ** 2 + k[None, :, None] ** 2 + k[None, None, :] ** 2)
+    for band, amp in ((4.0, 1.0), (9.0, 0.55)):
+        spec = np.fft.fftn(rng.normal(0, 1, (n, n, n)))
+        spec *= np.exp(-((kk - band) / (0.35 * band)) ** 2)
+        f = np.real(np.fft.ifftn(spec))
+        out += amp * (f / f.std()).astype(np.float32)
+    out /= out.std()
+    # billows: the noise folded so it makes rounded lumps and sharper gaps
+    out = 1.0 - np.abs(out) * 0.9
+    out = np.clip(out, 0.0, None)
+    return (out / out.mean()).astype(np.float32)
+
+
+@njit(fastmath=True, inline="always")
+def tri_wrap(f, x, y, z):
+    n = f.shape[0]
+    x = x - math.floor(x / n) * n
+    y = y - math.floor(y / n) * n
+    z = z - math.floor(z / n) * n
+    i = int(x) % n
+    j = int(y) % n
+    k = int(z) % n
+    i1 = (i + 1) % n
+    j1 = (j + 1) % n
+    k1 = (k + 1) % n
+    fx = x - math.floor(x)
+    fy = y - math.floor(y)
+    fz = z - math.floor(z)
+    c00 = f[i, j, k] * (1 - fx) + f[i1, j, k] * fx
+    c10 = f[i, j1, k] * (1 - fx) + f[i1, j1, k] * fx
+    c01 = f[i, j, k1] * (1 - fx) + f[i1, j, k1] * fx
+    c11 = f[i, j1, k1] * (1 - fx) + f[i1, j1, k1] * fx
+    return (c00 * (1 - fy) + c10 * fy) * (1 - fz) + (c01 * (1 - fy) + c11 * fy) * fz
+
+
 @njit(parallel=True, fastmath=True)
 def march(origin, dirs, t_surf, t_split, rho, light, ox, oy, oz, h, sigma, step, frame,
-          Lf, Tf, Lb, Tb):
+          Lf, Tf, Lb, Tb, noise, nscale, noff, namount):
     """Through the smoke box along each ray, up to the surface it hits. The
     light in front of t_split and what comes after it are kept apart, so the
     particles can be put in between."""
@@ -102,6 +142,12 @@ def march(origin, dirs, t_surf, t_split, rho, light, ox, oy, oz, h, sigma, step,
                     py = (origin[1] + dy * t - oy) * inv - 0.5
                     pz = (origin[2] + dz * t - oz) * inv - 0.5
                     dens = tri(rho, px, py, pz)
+                    if dens > 1e-4 and namount > 0:
+                        wx_ = origin[0] + dx * t
+                        wy_ = origin[1] + dy * t
+                        wz_ = origin[2] + dz * t
+                        nz_ = tri_wrap(noise, wx_ * nscale + noff[0], wy_ * nscale + noff[1], wz_ * nscale + noff[2])
+                        dens *= (1.0 - namount) + namount * nz_
                     if dens > 1e-4:
                         a = math.exp(-sigma * dens * step)
                         w = T * (1.0 - a)

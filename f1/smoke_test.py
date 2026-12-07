@@ -15,7 +15,7 @@ from PIL import Image
 
 from asciify import Asciifier
 from car import Car, BOXES, WHEELS, R_WHEEL, PALETTE, GLOSS, TYRE, RIM, DARK, raycast_car
-from render import Camera, march, sprites, upsample, aces, value_noise
+from render import Camera, march, sprites, upsample, aces, value_noise, detail_noise
 from smoke import Smoke
 
 ap = argparse.ArgumentParser()
@@ -77,9 +77,9 @@ def sim_step(t):
     n_per = int(round(1600 * DT))
     for k in range(2):
         # the spinning tyre throws its smoke back and up; the car's own swing carries it sideways
-        v0 = vel_pts[k] * 0.55 + back * 7.5 + np.array([0, 0.5, 0], np.float32)
+        v0 = vel_pts[k] * 0.55 + back * 7.5 + np.array([0, 1.5, 0], np.float32)
         smoke.emit(n_per, rc[k] + np.array([0, 0.12, 0], np.float32), v0, spread=1.4, life=2.2,
-                   mass=0.32 / 1600.0, radius=0.12)
+                   mass=0.85 / 1600.0, radius=0.12)
     smoke.step(DT, car)
     lay_rubber(rc, 0.06, 0.18)
     fc = car.to_world(np.array([[1.8, 0, 0.8], [1.8, 0, -0.8]], np.float32))
@@ -186,6 +186,7 @@ def surfaces(dirs):
     return t_car, n_car, m_car, uv, t_g
 
 
+NOISE = detail_noise()
 DIRS = cam.rays(W, H)
 DIRS_LO = cam.rays(W // 2, H // 2)
 
@@ -222,7 +223,8 @@ def frame(index):
     Tf = np.zeros((Hl, Wl), np.float32)
     Tb = np.zeros((Hl, Wl), np.float32)
     march(cam.pos, DIRS_LO, lt_surf, tsplit, s.rho, light, s.o[0], s.o[1], s.o[2], s.h, s.sigma,
-          s.h * 0.7, index, Lf, Tf, Lb, Tb)
+          s.h * 0.7, index, Lf, Tf, Lb, Tb, NOISE, 64 / 3.0,
+          np.array([-0.5 * index / FPS * 64 / 3.0 * smoke.wind[0], -0.25 * index / FPS * 64 / 3.0, 0.0], np.float32), 0.75)
     lo = np.concatenate([Lf, Tf[..., None], Lb, Tb[..., None]], -1)
     hi = np.empty((H, W, 8), np.float32)
     upsample(lo, lt_surf, t_surf, hi, 6.0)
