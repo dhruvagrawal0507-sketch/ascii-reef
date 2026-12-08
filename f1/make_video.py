@@ -38,6 +38,10 @@ ap.add_argument("--segment", type=int, default=60, help="frames per segment file
 ap.add_argument("--haze", type=float, default=0.22)
 ap.add_argument("--model-car", action="store_true",
                 help="draw the car as the rendered 3D model over the characters, not as characters")
+ap.add_argument("--real-sparks", action="store_true",
+                help="draw the fireworks' sparks from the picture, not as characters")
+ap.add_argument("--round-lights", action="store_true",
+                help="draw the stadium's lamps as the round bulbs of the picture, not as characters")
 args = ap.parse_args()
 
 W, H = map(int, args.size.split("x"))
@@ -73,18 +77,33 @@ def to8(x):
 
 
 def ascii_frame(layers):
-    if not args.model_car:
+    if not (args.model_car or args.round_lights or args.real_sparks):
         pic, _ = asc(layers["img"], layers["car"], layers["mask"], layers["trans"], layers.get("mat"), layers.get("depth"))
         return pic
     # characters for everything but the car, then the picture itself where the car is
     # (the picture already has the smoke in front of the car mixed in)
-    mask = layers["mask"]
-    pic, _ = asc(layers["img"], layers["car"], np.zeros_like(mask), layers["trans"], None, None)
     from scipy.ndimage import gaussian_filter
-    m = gaussian_filter(mask.astype(np.float32), 0.8 * mask.shape[1] / 1920)[..., None]
+    mask = layers["mask"]
+    if args.model_car:
+        pic, _ = asc(layers["img"], layers["car"], np.zeros_like(mask), layers["trans"], None, None)
+        m = gaussian_filter(mask.astype(np.float32), 0.8 * mask.shape[1] / 1920)
+        # where thick smoke is in front of the car the characters of the smoke win,
+        # so the car fades into the cloud instead of showing as a hard white cut-out
+        m = m * np.clip(layers["trans"], 0, 1) ** 2.5
+    else:
+        pic, _ = asc(layers["img"], layers["car"], mask, layers["trans"], layers.get("mat"), layers.get("depth"))
+        m = np.zeros(mask.shape, np.float32)
+    if args.real_sparks and "sparks" in layers:
+        m = np.maximum(m, layers["sparks"])
+    m = m[..., None]
     h, w = pic.shape[:2]
     m = m[:h, :w]
-    return np.clip(pic, 0, 1) * (1 - m) + np.clip(layers["img"][:h, :w], 0, 1) * m
+    out = np.clip(pic, 0, 1) * (1 - m) + np.clip(layers["img"][:h, :w], 0, 1) * m
+    if args.round_lights and "bulbs" in layers:
+        # the lamps: clean round discs, dimmed only by smoke in front of them
+        b = (layers["bulbs"] * (0.35 + 0.65 * np.clip(layers["trans"], 0, 1)))[:h, :w, None]
+        out = out * (1 - b) + np.array([1.0, 0.98, 0.94], np.float32) * b
+    return out
 
 
 def blend(a, b, w):

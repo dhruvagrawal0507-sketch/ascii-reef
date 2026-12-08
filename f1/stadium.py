@@ -87,7 +87,7 @@ class Fireworks:
                 col = [RED, RED, RED, GOLD, WHITE][rng.integers(0, 5)] if kind else RED
                 bursts.append(dict(
                     t0=t + j * rng.uniform(0.15, 0.5),
-                    c=np.array([rng.uniform(-70, 70), rng.uniform(55, 95), rng.uniform(-200, -140)], np.float32),
+                    c=np.array([rng.uniform(-70, 70), rng.uniform(38, 60), rng.uniform(-200, -140)], np.float32),
                     R=rng.uniform(36, 56),
                     n=int(rng.integers(260, 380)),
                     col=col,
@@ -193,7 +193,7 @@ class Fireworks:
             fl = 0.5 + 0.5 * np.sin(age * 37 + b["phase"][:, None])
             late = np.clip((age / life - 0.6) / 0.4, 0, 1)
             fade = np.where(b["crackle"][:, None], fade * (1 - late + late * (fl > 0.6)), fade)
-            I = (on * fade * np.exp(-back / 0.04)[None, :] * 4.0).astype(np.float32)
+            I = (on * fade * np.exp(-back / 0.04)[None, :] * 6.0).astype(np.float32)
             draw_trails(buf, P, I, C0[None].repeat(n, 0), 0.9 * scale)
             # glitter: shed every 1/30 s, falls a little, lives ~0.6 s
             m = 22
@@ -208,7 +208,7 @@ class Fireworks:
             tw = (hsh / float(0xFFFFFF))
             twinkle = np.where(tw > 0.55, (tw - 0.55) / 0.45, 0.0) ** 0.7
             gfade = np.exp(-gb / 0.32)[None, :] * np.clip(1 - (rel[None, :] / life) ** 2, 0, 1)
-            gi = (alive * twinkle * gfade * 3.4).astype(np.float32)
+            gi = (alive * twinkle * gfade * 5.0).astype(np.float32)
             gc = (gi[..., None] * C0[None, None, :]).reshape(-1, 3).astype(np.float32)
             gp = proj(gpos.reshape(-1, 3)).astype(np.float32)
             draw_points(buf, gp, gc, 0.75 * scale)
@@ -221,7 +221,7 @@ class Fireworks:
                 yy, xx = np.mgrid[y0:y1, x0:x1]
                 d2 = ((xx - c[0]) ** 2 + (yy - c[1]) ** 2) / (1.2 * Rs) ** 2
                 hz = np.maximum(np.exp(-d2) - math.exp(-(3.5 / 1.2) ** 2), 0)
-                haze[y0:y1, x0:x1] += (hz * 0.09 * self.flash(b, tau))[..., None] * b["col"]
+                haze[y0:y1, x0:x1] += (hz * 0.035 * self.flash(b, tau))[..., None] * b["col"]
         bloom = blur(buf, max(int(6 * scale), 2))
         return buf + bloom * 0.8 + haze
 
@@ -239,7 +239,7 @@ class Background:
     TOWER_Z = -26.0
     TOWER_H = 13.0
     STAND_Z0, STAND_Z1 = -34.0, -50.0
-    STAND_Y0, STAND_Y1 = 2.6, 11.5
+    STAND_Y0, STAND_Y1 = 2.6, 10.0
     BARRIER_Z = -9.5
     TENT = (-17.0, -31.0)            # x, z
 
@@ -269,6 +269,7 @@ class Background:
         tw = 0.6 + 0.4 * np.sin(2 * np.pi * S["kf"] * t_loop / self.loop + S["ph"])
         out = S["col"] + S["gmap"][..., None] * glow + (S["spot"] * tw)[..., None] * S["tint"]
         fw = self.fw.draw(cam, W, H, t_loop)
+        self.last_fw = np.where(S["hit"][..., None], 0, fw)
         out = np.where(S["hit"][..., None], out, out + fw) + S["lamps"]
         return out.astype(np.float32), S["T"]
 
@@ -300,7 +301,7 @@ class Background:
         sky[...] = (0.004, 0.005, 0.014)
         hz = np.exp(-np.maximum(e - 0.02, 0) / 0.10)[..., None]
         sky += hz * np.array([0.05, 0.022, 0.03], np.float32)
-        sky_g = np.exp(-np.maximum(e - 0.05, 0) / 0.35) * 0.05
+        sky_g = np.exp(-np.maximum(e - 0.05, 0) / 0.35) * 0.02
 
         # grandstand: a raked plane of seats, its front wall, a roof
         k = (self.STAND_Y1 - self.STAND_Y0) / (self.STAND_Z0 - self.STAND_Z1)
@@ -351,10 +352,32 @@ class Background:
         y_roof = self.STAND_Y1 + 2.0
         tr = (y_roof - o[1]) / np.where(np.abs(dy) > 1e-6, dy, 1e-6)
         p = o + dirs * tr[..., None]
-        on = (dy > 0) & (p[..., 2] <= self.STAND_Z1 + 5) & (p[..., 2] >= self.STAND_Z1 - 2) & (np.abs(p[..., 0] + 10) < 75)
-        lamp = (np.abs(p[..., 2] - (self.STAND_Z1 + 4.6)) < 0.3) & (np.mod(p[..., 0], 3.0) < 0.5)
-        c = np.where(lamp[..., None], np.array([3.0, 2.8, 2.5], np.float32), np.array([0.006, 0.006, 0.009], np.float32))
-        put(tr, c.astype(np.float32), on)
+        on = (dy > 0) & (p[..., 2] <= self.STAND_Z1 + 5) & (p[..., 2] >= self.STAND_Z1 - 40) & (np.abs(p[..., 0] + 10) < 75)
+        put(tr, np.broadcast_to(np.array([0.006, 0.006, 0.009], np.float32), (H, W, 3)).copy(), on)
+        # its lamps: round on screen, whatever the angle they are seen at
+        bulbs = np.zeros((H, W), np.float32)
+        bulb_t = np.full((H, W), 1e30, np.float32)    # how far the lamp is, to drop it if something nearer covers it
+        yy_, xx_ = np.mgrid[0:H, 0:W].astype(np.float32)
+        for lx in np.arange(-85.0, 65.0, 3.0):
+            q = np.array([lx + 0.25, y_roof, self.STAND_Z1 + 4.6], np.float32)
+            sx, sy, sz = cam.project(q)
+            sx, sy = sx * W / cam.W, sy * W / cam.W
+            if not (-50 < sx < W + 50 and -50 < sy < H + 50) or sz <= 0:
+                continue
+            r = max(0.22 * cam.focal * (W / cam.W) / sz, 1.5)
+            x0, x1 = max(int(sx - r - 3), 0), min(int(sx + r + 4), W)
+            y0, y1 = max(int(sy - r - 3), 0), min(int(sy + r + 4), H)
+            if x0 >= x1 or y0 >= y1:
+                continue
+            d = np.sqrt((xx_[y0:y1, x0:x1] - sx) ** 2 + (yy_[y0:y1, x0:x1] - sy) ** 2)
+            disc = np.clip(r + 0.5 - d, 0, 1)
+            # a lamp hangs just under the roof's edge: show the whole disc unless something nearer covers it
+            dist = float(np.linalg.norm(q - o))
+            vis = T[y0:y1, x0:x1] >= dist - 1.5
+            bulbs[y0:y1, x0:x1] = np.maximum(bulbs[y0:y1, x0:x1], disc * vis)
+            bulb_t[y0:y1, x0:x1] = np.where(disc * vis > 0, dist - 1.5, bulb_t[y0:y1, x0:x1])
+        T = np.where(bulbs > 0, np.minimum(T, bulb_t), T)
+        roof_bulbs = bulbs.copy()
 
         # the white tent tower: a peaked fabric spire lit from below
         tx, tz = self.TENT
@@ -384,9 +407,14 @@ class Background:
             bank = (np.abs(xr) < 2.2) & (yy >= self.TOWER_H - 1.0) & (yy <= self.TOWER_H + 1.2)
             gx = np.mod(xr + 2.2, 0.55) / 0.55
             gy = np.mod(yy - self.TOWER_H + 1.0, 0.55) / 0.55
-            bulb = np.exp(-(((gx - 0.5) / 0.22) ** 2 + ((gy - 0.5) / 0.22) ** 2))
-            c = np.array([0.03, 0.03, 0.035], np.float32) + bulb[..., None] * np.array([40.0, 38.0, 34.0], np.float32)
-            put(tt, c.astype(np.float32), bank)
+            # each lamp a crisp round disc (edge one pixel soft) in a dark frame
+            rr = np.sqrt((gx - 0.5) ** 2 + (gy - 0.5) ** 2) * 0.55       # metres from the lamp's centre
+            px = np.maximum(tt / (cam.focal * W / cam.W), 1e-6)          # metres per pixel there
+            disc = np.clip((0.19 - rr) / px + 0.5, 0, 1)
+            c = np.array([0.03, 0.03, 0.035], np.float32) + disc[..., None] * np.array([40.0, 38.0, 34.0], np.float32)
+            near = put(tt, c.astype(np.float32), bank)
+            bulbs = np.where(near, disc, bulbs)
+            bulb_t = np.where(near, tt, bulb_t)
             # glare round the bank
             ctr = cam.project(np.array([xt, self.TOWER_H + 0.1, self.TOWER_Z], np.float32))
             sx, sy = ctr[0] * W / cam.W, ctr[1] * W / cam.W
@@ -411,6 +439,9 @@ class Background:
         fence = (p[..., 1] > 1.1) & (p[..., 1] < 4.0) & (np.mod(p[..., 0], 4.0) < 0.08) & (np.abs(p[..., 0]) < 80)
         put(tb, np.broadcast_to(np.array([0.03, 0.03, 0.035], np.float32), (H, W, 3)).copy(), fence)
 
+        bulbs = np.where(T < bulb_t - 1e-3, 0, bulbs)
+        roof_bulbs = np.where(T < bulb_t - 1e-3, 0, roof_bulbs)
+        col = col + roof_bulbs[..., None] * (np.array([3.0, 2.8, 2.5], np.float32) - col)
         hit = T < 1e29
         # crowd lights only where the stand is still the nearest thing
         stand_now = stand & (T == ts)
@@ -419,7 +450,7 @@ class Background:
         gmap = np.where(hit, gmap, sky_g)
         return dict(col=col.astype(np.float32), gmap=gmap.astype(np.float32), spot=spot.astype(np.float32),
                     tint=tint.astype(np.float32), kf=kf.astype(np.float32), ph=ph.astype(np.float32),
-                    lamps=lamps.astype(np.float32), hit=hit, T=T)
+                    lamps=lamps.astype(np.float32), hit=hit, T=T, bulbs=bulbs.astype(np.float32))
 
     def overlay(self, scene, out):
         return out

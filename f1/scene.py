@@ -376,5 +376,14 @@ class Scene:
         if self.background is not None:
             out = self.background.overlay(self, out)
         disp = lambda x: (aces(x * self.exposure) ** (1 / 2.2)).astype(np.float32)
-        return dict(img=disp(out), car=disp(car_col), mask=on_car, trans=trans.astype(np.float32),
-                    mat=np.where(on_car, m_car, 0), depth=np.where(on_car, t_car, 0).astype(np.float32))
+        lay = dict(img=disp(out), car=disp(car_col), mask=on_car, trans=trans.astype(np.float32),
+                   mat=np.where(on_car, m_car, 0), depth=np.where(on_car, t_car, 0).astype(np.float32))
+        S = getattr(self.background, "_static", None)
+        if S is not None and "bulbs" in S:
+            # where a lamp shows (not behind the car or thick smoke)
+            lay["bulbs"] = np.where(on_car | (t_bg >= t_g), 0, S["bulbs"]).astype(np.float32)
+            # the fireworks' sparks alone (open sky only), as seen through the smoke
+            fw = self.background.last_fw
+            lum = fw @ np.array([0.3, 0.5, 0.2], np.float32)
+            lay["sparks"] = (np.clip(lum * self.exposure * 1.5, 0, 1) * trans).astype(np.float32)
+        return lay
