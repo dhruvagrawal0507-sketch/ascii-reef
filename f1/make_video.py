@@ -34,6 +34,7 @@ ap.add_argument("--background", action="store_true", help="stadium and fireworks
 ap.add_argument("--crf", type=int, default=14)
 ap.add_argument("--part", type=int, default=0, help="with --parts: which share of the loop this run renders")
 ap.add_argument("--parts", type=int, default=1, help="split the loop over this many runs (in parallel)")
+ap.add_argument("--segment", type=int, default=60, help="frames per segment file")
 ap.add_argument("--haze", type=float, default=0.22)
 args = ap.parse_args()
 
@@ -127,41 +128,55 @@ def main():
     nL = int(round(L * args.fps))
     nF = int(round(args.fade * args.fps))
     P, p = args.parts, args.part
-    bounds = [round(nL * k / P) for k in range(P + 1)]
-    k0, k1 = bounds[p], bounds[p + 1]
-    name = args.out if P == 1 else args.out.replace(".mp4", f".part{p:02d}.mp4")
+    # the file is made of short segments, each written to its own file and
+    # kept once finished, so a run that is stopped can pick up where it was
+    seg = args.segment
+    nseg = (nL + seg - 1) // seg
+    sb = [round(nseg * k / P) for k in range(P + 1)]
+    segs = range(sb[p], sb[p + 1])
     tmp = args.out + ".head"
     os.makedirs(tmp, exist_ok=True)
-    enc = [encoder(name)] + ([encoder(name.replace(".mp4", "_raw.mp4"))] if args.raw else [])
     body_end = nL - nF                       # file frames below this are plain body frames
-    if k1 > body_end:
+    segname = lambda q, raw="": args.out.replace(".mp4", f".seg{q:03d}{raw}.mp4")
+    todo = [q for q in segs if not os.path.exists(segname(q))]
+    if any((q + 1) * seg > body_end for q in todo):
         # this run makes the seam: keep the head first
         for i in range(nF):
+            if os.path.exists(f"{tmp}/{i:05d}.npz"):
+                continue
             advance_to(base + i / args.fps)
             lay = scene.render()
-            np.savez(f"{tmp}/{i:05d}.npz", img=(np.clip(lay["img"], 0, 1) * 255 + 0.5).astype(np.uint8), trans=(np.clip(lay["trans"], 0, 1) * 255).astype(np.uint8))
+            np.savez(f"{tmp}/{i:05d}.tmp.npz", img=(np.clip(lay["img"], 0, 1) * 255 + 0.5).astype(np.uint8),
+                     trans=(np.clip(lay["trans"], 0, 1) * 255).astype(np.uint8))
+            os.replace(f"{tmp}/{i:05d}.tmp.npz", f"{tmp}/{i:05d}.npz")
             print(f"head {i}/{nF}", file=sys.stderr)
-    for k in range(k0, k1):
-        t1 = time.time()
-        if k < body_end:
-            advance_to(base + (nF + k) / args.fps)
-            lay = scene.render()
-        else:
-            i = k - body_end
-            advance_to(base + L + i / args.fps)
-            tail = scene.render()
-            h = np.load(f"{tmp}/{i:05d}.npz")
-            head = dict(tail, img=h["img"].astype(np.float32) / 255, trans=h["trans"].astype(np.float32) / 255)
-            w = (i + 0.5) / nF
-            w = w * w * (3 - 2 * w)
-            lay = blend(tail, head, w)
-        enc[0].stdin.write(to8(ascii_frame(lay)).tobytes())
+    for q in todo:
+        part = segname(q).replace(".mp4", ".partial.mp4")
+        enc = [encoder(part)] + ([encoder(part.replace(".mp4", "_raw.mp4"))] if args.raw else [])
+        for k in range(q * seg, min((q + 1) * seg, nL)):
+            t1 = time.time()
+            if k < body_end:
+                advance_to(base + (nF + k) / args.fps)
+                lay = scene.render()
+            else:
+                i = k - body_end
+                advance_to(base + L + i / args.fps)
+                tail = scene.render()
+                h = np.load(f"{tmp}/{i:05d}.npz")
+                head = dict(tail, img=h["img"].astype(np.float32) / 255, trans=h["trans"].astype(np.float32) / 255)
+                w = (i + 0.5) / nF
+                w = w * w * (3 - 2 * w)
+                lay = blend(tail, head, w)
+            enc[0].stdin.write(to8(ascii_frame(lay)).tobytes())
+            if args.raw:
+                enc[1].stdin.write(to8(lay["img"]).tobytes())
+            print(f"frame {k}/{nL} seg {q} {time.time() - t1:.1f}s", file=sys.stderr)
+        for e in enc:
+            e.stdin.close()
+            e.wait()
         if args.raw:
-            enc[1].stdin.write(to8(lay["img"]).tobytes())
-        print(f"frame {k}/{nL} ({k - k0 + 1}/{k1 - k0}) {time.time() - t1:.1f}s", file=sys.stderr)
-    for e in enc:
-        e.stdin.close()
-        e.wait()
+            os.replace(part.replace(".mp4", "_raw.mp4"), segname(q, "_raw"))
+        os.replace(part, segname(q))
     print(f"done in {(time.time() - t0) / 60:.1f} min", file=sys.stderr)
 
 
