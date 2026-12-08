@@ -62,7 +62,7 @@ def advance_to(t):
 def encoder(name):
     return subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                              "-s", f"{asc.W}x{asc.H}", "-r", str(args.fps), "-i", "-", "-c:v", "libx264",
-                             "-preset", "slow", "-crf", str(args.crf), "-pix_fmt", "yuv420p",
+                             "-preset", "slow", "-crf", str(args.crf), "-pix_fmt", "yuv420p", "-threads", "2", "-x264-params", "rc-lookahead=20",
                              "-movflags", "+faststart", name], stdin=subprocess.PIPE)
 
 
