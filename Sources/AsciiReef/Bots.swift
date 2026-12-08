@@ -2626,7 +2626,7 @@ final class Workshop: Habitat {
             let m = buf.mat[i]
             if m == Mat.screen || m == Mat.lamp || m == Mat.pearl { continue }
             // the spark keeps a little more of its light
-            buf.color[i] *= 1 - (m == Mat.spark ? 0.45 : 0.68) * dark
+            buf.color[i] *= 1 - (m == Mat.spark ? 0.15 : 0.32) * dark
         }
         guard let o = owl, o.lamp else { return }
         let (from, dir) = o.lampBeam
