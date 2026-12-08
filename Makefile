@@ -7,7 +7,7 @@ SWIFTC    := xcrun swiftc
 OPT       := -O -wmo -enforce-exclusivity=unchecked
 SWIFTFLAGS := $(OPT) -swift-version 5 -parse-as-library -module-name $(NAME)
 
-CORE      := $(addprefix Sources/AsciiReef/,Core.swift CellBuffer.swift Seabed.swift Fish.swift Crab.swift Jellyfish.swift Anemone.swift Habitat.swift Reef.swift Weed.swift Kelp.swift Clam.swift Aquarium.swift Forest.swift Scene.swift Renderer.swift)
+CORE      := $(addprefix Sources/AsciiReef/,Core.swift CellBuffer.swift Seabed.swift Fish.swift Crab.swift Jellyfish.swift Anemone.swift Habitat.swift Reef.swift Weed.swift Kelp.swift Clam.swift Aquarium.swift Forest.swift Bots.swift Scene.swift Renderer.swift)
 SOURCES   := $(wildcard Sources/AsciiReef/*.swift)
 INSTALL_DIR := $(HOME)/Library/Screen Savers
 
@@ -35,7 +35,8 @@ else
 NOTARY_AUTH := --keychain-profile "$(NOTARY_PROFILE)"
 endif
 
-.PHONY: all saver install uninstall run reef aquarium forest check crab jelly stage music thumbnail frame promo zip notarize dmg clean
+.PHONY: all saver install uninstall run reef aquarium forest check crab jelly stage music thumbnail frame promo zip notarize dmg clean \
+	bots-saver bots-install bots-uninstall bots-run bots-frame
 
 all: saver
 
@@ -189,6 +190,59 @@ dmg: build/dmg-bg.tiff
 		spctl --assess --type open --context context:primary-signature -vv $(DMG); \
 	fi
 	@echo "built $(DMG)"
+
+# ---------------------------------------------------------------------------
+# Claude Bots: a second, separate screen saver built from the same code. It
+# shows only the Claude spark and the Claude bots. Its own name, bundle id and
+# principal class keep it apart from ASCII Reef, so both can be installed.
+#   make bots-install    build it and put it in ~/Library/Screen Savers
+#   make bots-run        look at it in a window
+#   make bots-frame      write build/bots-frame.png
+BOTS       := ClaudeBots
+BOTS_SAVER := build/$(BOTS).saver
+BOTS_SRC   := build/bots-src
+
+$(BOTS_SRC)/.stamp: $(SOURCES)
+	@rm -rf $(BOTS_SRC) && mkdir -p $(BOTS_SRC)
+	cp $(SOURCES) $(BOTS_SRC)/
+	@# its own Objective-C class name, so it never clashes with ASCII Reef's
+	sed -i '' 's/@objc(AsciiReefView)/@objc(ClaudeBotsView)/' $(BOTS_SRC)/AsciiReefView.swift
+	@touch $@
+
+build/bots-%/$(BOTS): $(BOTS_SRC)/.stamp
+	@mkdir -p $(dir $@)
+	$(SWIFTC) $(OPT) -swift-version 5 -parse-as-library -module-name $(BOTS) -D CLAUDE_BOTS \
+		-target $*-apple-macos$(MIN_OS) -emit-library -Xlinker -bundle -o $@ $(BOTS_SRC)/*.swift
+
+$(BOTS_SAVER): $(foreach a,$(ARCHS),build/bots-$(a)/$(BOTS)) Resources/ClaudeBots-Info.plist Resources/ambient.m4a
+	rm -rf $@
+	mkdir -p $@/Contents/MacOS $@/Contents/Resources
+	lipo -create $(foreach a,$(ARCHS),build/bots-$(a)/$(BOTS)) -output $@/Contents/MacOS/$(BOTS)
+	cp Resources/ClaudeBots-Info.plist $@/Contents/Info.plist
+	cp Resources/ambient.m4a $@/Contents/Resources/
+	cp Resources/bots-thumbnail.png $@/Contents/Resources/thumbnail.png
+	cp Resources/bots-thumbnail@2x.png $@/Contents/Resources/thumbnail@2x.png
+	codesign $(SIGN_FLAGS) $@
+	@echo "built $@"
+
+bots-saver: $(BOTS_SAVER)
+
+bots-install: $(BOTS_SAVER)
+	mkdir -p "$(INSTALL_DIR)"
+	rm -rf "$(INSTALL_DIR)/$(BOTS).saver"
+	cp -R $(BOTS_SAVER) "$(INSTALL_DIR)/"
+	-killall legacyScreenSaver WallpaperAgent 2>/dev/null; true
+	@echo "installed to $(INSTALL_DIR)/$(BOTS).saver"
+	@echo "choose \"Claude Bots\" in System Settings > Screen Saver (under Other)"
+
+bots-uninstall:
+	rm -rf "$(INSTALL_DIR)/$(BOTS).saver"
+
+bots-run: $(BOTS_SAVER) build/reef-host
+	build/reef-host $(BOTS_SAVER)
+
+bots-frame: build/reef-render
+	build/reef-render --size 1512x982 --scale 2 --times 20 --scene bots --no-hud --no-fish --no-crab --no-jelly --out build/bots-frame.png
 
 clean:
 	rm -rf build

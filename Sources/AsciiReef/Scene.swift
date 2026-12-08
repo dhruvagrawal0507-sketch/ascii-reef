@@ -126,6 +126,7 @@ final class ReefScene {
         switch kind {
         case .aquarium: place = Aquarium(grid: grid, seed: seed, rng: &rng, hidden: hidden)
         case .forest: place = Forest(grid: grid, seed: seed, rng: &rng, hidden: hidden)
+        case .bots: place = Workshop(grid: grid, seed: seed, rng: &rng)
         case .reef, .stage, .water:
             place = Reef(grid: grid, seed: seed, rng: &rng, bare: kind != .reef, open: kind == .water, hidden: hidden)
         }
@@ -133,6 +134,8 @@ final class ReefScene {
         crabRng = RNG(seed ^ 0xC4AB)
         if kind == .stage || kind == .water { showFish = false }
         if kind == .water { showCrab = false }
+        // the bots are the only ones there
+        if kind == .bots { showFish = false; showCrab = false }
         let place = place
         // the first where the scene puts its crab; the others anywhere it goes, clear of each other
         var walkers = [Crab(at: place.crabStart, ground: place.ground)]

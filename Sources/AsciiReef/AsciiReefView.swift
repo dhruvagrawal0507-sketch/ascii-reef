@@ -142,6 +142,11 @@ public final class AsciiReefView: ScreenSaverView {
         case .forest: kind = .forest
         case .random: kind = drawn
         }
+        #if CLAUDE_BOTS
+        // the Claude Bots saver shows only its own scene, whatever the reef is set to
+        kind = .bots
+        showHUD = false
+        #endif
         options = Settings.options(for: kind)
     }
 

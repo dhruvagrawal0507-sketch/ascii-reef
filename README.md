@@ -260,3 +260,16 @@ music here are written from scratch.
 ## License
 
 [MIT](LICENSE)
+
+## Claude Bots (added in this fork)
+
+A second screen saver built from the same code: a very large Claude spark that turns slowly in the
+middle of the reef's uneven sand, and Claude bots on four legs around it. They wear dive masks and
+air tanks, breathe out bubbles, walk, turn on the spot, type at little computers, look around and
+throw their hands up. It installs next to ASCII Reef and does not replace it.
+
+    make bots-install    # then pick "Claude Bots" in System Settings > Screen Saver
+    make bots-run        # look at it in a window
+    make bots-uninstall
+
+The scene is in `Sources/AsciiReef/Bots.swift`.

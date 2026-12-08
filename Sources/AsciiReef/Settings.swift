@@ -266,10 +266,13 @@ enum Settings {
     }
 
     static func options(for kind: SceneKind) -> SceneOptions {
-        kind == .aquarium ? current().tank : (kind == .forest ? current().forest : current().reef)
+        // the Claude bots have the place to themselves: no fish, crab or jellyfish
+        if kind == .bots { return SceneOptions(fish: false, crab: false) }
+        return kind == .aquarium ? current().tank : (kind == .forest ? current().forest : current().reef)
     }
 
     static func set(_ options: SceneOptions, for kind: SceneKind) {
+        if kind == .bots { return }
         var v = current()
         if kind == .aquarium { v.tank = options } else if kind == .forest { v.forest = options } else { v.reef = options }
         save(v)

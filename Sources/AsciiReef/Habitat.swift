@@ -7,6 +7,8 @@ enum SceneKind: String, CaseIterable {
     case stage
     /// open water over bare sand and a jellyfish close up
     case water
+    /// the Claude spark and the Claude bots that work round it
+    case bots
 }
 
 /// What stands or grows in a scene and can be left out of it.
