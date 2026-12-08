@@ -50,6 +50,38 @@ private func box(_ buf: CellBuffer, _ cam: Camera, _ c: V3, _ ax: V3, _ ay: V3, 
     }
 }
 
+/// An upright cylinder with a rounded top: the air tank. `r`, `up`, `f` are the bot's axes.
+private func cylinder(_ buf: CellBuffer, _ cam: Camera, _ c: V3, _ r: V3, _ up: V3, _ f: V3,
+                      radius: Float, half: Float, oid: UInt16) {
+    let n = 14
+    func ring(_ k: Int, _ y: Float, _ rad: Float) -> (V3, V3) {
+        let a = Float(k) / Float(n) * TAU
+        let out = r * cos(a) + f * sin(a)
+        return (c + up * y + out * rad, out)
+    }
+    for k in 0..<n {
+        let (b0, n0) = ring(k, -half, radius), (b1, n1) = ring(k + 1, -half, radius)
+        let (t0, _) = ring(k, half, radius), (t1, _) = ring(k + 1, half, radius)
+        let mid = norm(n0 + n1)
+        if simd_dot(mid, cam.pos - (b0 + t1) * 0.5) <= 0 { continue }
+        let l0 = lit(n0), l1 = lit(n1)
+        let u0 = Float(k) / Float(n), u1 = Float(k + 1) / Float(n)
+        let vb0 = Vtx(s: cam.project(b0), lum: l0, p: V3(u0, -1, 0)), vb1 = Vtx(s: cam.project(b1), lum: l1, p: V3(u1, -1, 0))
+        let vt0 = Vtx(s: cam.project(t0), lum: l0, p: V3(u0, 1, 0)), vt1 = Vtx(s: cam.project(t1), lum: l1, p: V3(u1, 1, 0))
+        buf.tri(vb0, vb1, vt1, mat: Mat.gear, oid: oid)
+        buf.tri(vb0, vt1, vt0, mat: Mat.gear, oid: oid)
+        // the dome on top
+        let apex = c + up * (half + radius * 0.55)
+        let (d0, _) = ring(k, half + radius * 0.35, radius * 0.75), (d1, _) = ring(k + 1, half + radius * 0.35, radius * 0.75)
+        let la = lit(up)
+        let va = Vtx(s: cam.project(apex), lum: la, p: V3(u0, 2, 0))
+        let vd0 = Vtx(s: cam.project(d0), lum: (l0 + la) / 2, p: V3(u0, 2, 0)), vd1 = Vtx(s: cam.project(d1), lum: (l1 + la) / 2, p: V3(u1, 2, 0))
+        buf.tri(vt0, vt1, vd1, mat: Mat.gear, oid: oid)
+        buf.tri(vt0, vd1, vd0, mat: Mat.gear, oid: oid)
+        buf.tri(vd0, vd1, va, mat: Mat.gear, oid: oid)
+    }
+}
+
 /// A box from one point to another, as thick as `w` across: a leg or an arm.
 private func beam(_ buf: CellBuffer, _ cam: Camera, _ a: V3, _ b: V3, _ w: Float, side: V3, mat: UInt8, oid: UInt16) {
     let d = (b - a) * 0.5
@@ -78,7 +110,7 @@ final class Terminal {
     let seed: Int
 
     static let width: Float = 0.22 * Workshop.unit
-    static let height: Float = 0.105 * Workshop.unit
+    static let height: Float = 0.12 * Workshop.unit
     static let depth: Float = 0.13 * Workshop.unit
 
     init(at p: V3, yaw: Float, oid: UInt16, seed: Int) {
@@ -105,27 +137,35 @@ final class Terminal {
 
     func draw(_ buf: CellBuffer, _ cam: Camera) {
         let up = V3(0, 1, 0)
-        let h = Terminal.height, w = Terminal.width, d = Terminal.depth
-        // the desk: a block on the sand
-        box(buf, cam, pos + up * (h / 2), side * (w / 2), up * (h / 2), out * (d / 2), mat: Mat.desk, oid: oid)
-        // the monitor at the back of it, its glass towards the one who types
         let u = Workshop.unit
-        let mh: Float = 0.12 * u, mw: Float = 0.19 * u, md: Float = 0.06 * u
-        let mc = pos + up * (h + 0.012 * u + mh / 2) - out * (d / 2 - md / 2 - 0.005)
+        let h = Terminal.height, w = Terminal.width, d = Terminal.depth
+        let top: Float = 0.012 * u
+        // a desk: a thin top on four slim legs
+        box(buf, cam, pos + up * (h - top / 2), side * (w / 2), up * (top / 2), out * (d / 2), mat: Mat.desk, oid: oid)
+        for (sx, sz) in [(Float(1), Float(1)), (-1, 1), (1, -1), (-1, -1)] {
+            let foot = pos + side * (sx * (w / 2 - 0.012 * u)) + out * (sz * (d / 2 - 0.012 * u))
+            beam(buf, cam, foot, foot + up * (h - top), 0.012 * u, side: out, mat: Mat.desk, oid: oid + 2)
+        }
+        // the monitor: a slim panel on a stand at the back of the desk, its glass towards the one who types
+        let mh: Float = 0.13 * u, mw: Float = 0.2 * u, md: Float = 0.016 * u
+        let back = pos + up * h - out * (d / 2 - 0.03 * u)
+        box(buf, cam, back + up * (0.003 * u), side * (0.035 * u), up * (0.003 * u), out * (0.022 * u), mat: Mat.desk, oid: oid + 2)
+        box(buf, cam, back + up * (0.02 * u), side * (0.007 * u), up * (0.017 * u), out * (0.005 * u), mat: Mat.desk, oid: oid + 2)
+        let mc = back + up * (0.034 * u + mh / 2) + out * (0.006 * u)
         box(buf, cam, mc, side * (mw / 2), up * (mh / 2), out * (md / 2), mat: Mat.desk, oid: oid + 1, front: Mat.screen)
         // the keyboard in front of it
-        let kc = pos + up * (h + 0.007 * u) + out * (d / 2 - 0.035 * u)
-        box(buf, cam, kc, side * (0.07 * u), up * (0.007 * u), out * (0.025 * u), mat: Mat.desk, oid: oid + 2)
+        let kc = pos + up * (h + 0.005 * u) + out * (d / 2 - 0.035 * u)
+        box(buf, cam, kc, side * (0.075 * u), up * (0.005 * u), out * (0.022 * u), mat: Mat.desk, oid: oid + 2)
     }
 
     /// The text on the screen at (u, v) of its glass.
     func glass(_ u: Float, _ v: Float) -> (UInt8, V3) {
         // a dark bezel round the edge
-        if abs(u) > 0.84 || abs(v) > 0.78 { return (ch("#"), deskTint * 0.35) }
-        let lines: Float = 5
-        let row = (1 - (v + 0.78) / 1.56) * lines
+        if abs(u) > 0.9 || abs(v) > 0.84 { return (ch("|"), deskTint * 0.3) }
+        let lines: Float = 6
+        let row = (1 - (v + 0.84) / 1.68) * lines
         let line = Int(row + scroll)
-        let col = Int((u + 0.84) / 1.68 * 16)
+        let col = Int((u + 0.9) / 1.8 * 18)
         let last = Int(scroll) + Int(lines) - 1
         let length = line == last ? Int(typed) : 4 + Int(hash01(line, seed) * 12)
         let lit = V3(0.55, 0.85, 0.80)
@@ -193,9 +233,9 @@ final class Bot {
     private var ph: Float
 
     // the body, in world units at size 1
-    static let halfW: Float = 0.15
+    static let halfW: Float = 0.11
     static let halfH: Float = 0.088
-    static let halfD: Float = 0.08
+    static let halfD: Float = 0.075
     static let leg: Float = 0.085
 
     var bodyY: Float = 0
@@ -209,7 +249,7 @@ final class Bot {
         nextBreath = rng.range(0.5, 3.5)
         nextBlink = rng.range(1, 5)
         ph = rng.range(0, TAU)
-        let hx = 0.105 * size, hz = 0.05 * size
+        let hx = 0.072 * size, hz = 0.045 * size
         feet = [SIMD2(hx, hz), SIMD2(-hx, -hz), SIMD2(-hx, hz), SIMD2(hx, -hz)].map { Foot(home: $0, at: p) }
         for i in feet.indices { feet[i].at = homeOf(i, ground: nil) }
     }
@@ -280,11 +320,11 @@ final class Bot {
         // turning: on the spot it goes slower and the legs walk it round
         if let to = turnTo {
             let d = wrapAngle(to - yaw)
-            let rate: Float = speed > 0 ? 2.4 : 1.5
+            let rate: Float = speed > 0 ? 1.8 : 1.0
             yaw = wrapAngle(yaw + clampf(d, -rate * dt, rate * dt))
         }
         let v = fwd * speed
-        vel = vel + (v - vel) * min(1, dt * 6)
+        vel = vel + (v - vel) * min(1, dt * 2.5)
         pos += vel * dt
         place.keepClear(self)
 
@@ -312,7 +352,7 @@ final class Bot {
         stepFeet(dt: dt, ground: place.seabed)
         let groundY = feet.reduce(Float(0)) { $0 + ($1.stepping ? $1.from.y : $1.at.y) } / 4
         pos.y = groundY
-        bodyY = groundY + Bot.leg * s + Bot.halfH * s + hop + bob()
+        bodyY = groundY + Bot.leg * s + Bot.halfH * s + hop + bob(dt)
 
         breathe(dt: dt, rng: &rng, top: place.topY)
     }
@@ -355,43 +395,49 @@ final class Bot {
     /// Two diagonal pairs of legs take turns. A foot stays where it was put down until the body has
     /// gone far enough from it, by walking or by turning; then it is lifted and put down again ahead.
     private func stepFeet(dt: Float, ground: Seabed) {
-        let dur: Float = 0.2
+        // slow, soft steps: the foot rises gently, swings over and settles
+        let dur: Float = 0.42
         for i in feet.indices where feet[i].stepping {
             feet[i].t = min(1, feet[i].t + dt / dur)
             let k = feet[i].t
-            var p = lerp(feet[i].from, feet[i].to, k * k * (3 - 2 * k))
-            p.y += 0.05 * s * sin(.pi * k)
+            let e = k * k * k * (k * (k * 6 - 15) + 10)
+            var p = lerp(feet[i].from, feet[i].to, e)
+            let lift = sin(.pi * k)
+            p.y += 0.026 * s * lift * lift
             feet[i].at = p
             if k >= 1 { feet[i].at = feet[i].to }
         }
-        if feet.contains(where: { $0.stepping }) { return }
-        // which pair is furthest from where it should be
-        let ahead = vel * 0.18
+        // the next pair may set off once this one is over half way: an even, rolling walk
+        if feet.contains(where: { $0.stepping && $0.t < 0.55 }) { return }
+        let ahead = vel * 0.3
         func off(_ i: Int) -> Float {
             let h = homeOf(i, ground: ground, ahead: ahead)
             return simd_length(V3(h.x - feet[i].at.x, 0, h.z - feet[i].at.z))
         }
         let pairs = [[0, 1], [2, 3]]
-        let a = max(off(0), off(1)), b = max(off(2), off(3))
+        let busy = [feet[0].stepping || feet[1].stepping, feet[2].stepping || feet[3].stepping]
+        let a: Float = busy[0] ? 0 : max(off(0), off(1)), b: Float = busy[1] ? 0 : max(off(2), off(3))
         let moving = simd_length(vel) > 0.01 * s
-        let limit: Float = moving ? 0.035 * s : 0.018 * s
+        let limit: Float = moving ? 0.045 * s : 0.022 * s
         var g = -1
         if group == 0 && a > limit { g = 0 } else if group == 1 && b > limit { g = 1 } else if a > limit { g = 0 } else if b > limit { g = 1 }
         guard g >= 0 else { return }
         group = 1 - g
         for i in pairs[g] {
             feet[i].from = feet[i].at
-            feet[i].to = homeOf(i, ground: ground, ahead: ahead * 1.6)
+            feet[i].to = homeOf(i, ground: ground, ahead: ahead * 1.4)
             feet[i].t = 0
         }
     }
 
     /// The body goes up a little each time a pair of feet is lifted.
-    private func bob() -> Float {
+    private func bob(_ dt: Float) -> Float {
         var b: Float = 0
         for f in feet where f.stepping { b = max(b, sin(.pi * f.t)) }
-        return 0.008 * s * b
+        bobbed += (0.004 * s * b - bobbed) * min(1, dt * 6)
+        return bobbed
     }
+    private var bobbed: Float = 0
 
     // MARK: breath
 
@@ -400,7 +446,7 @@ final class Bot {
         if nextBreath <= 0 {
             // breathing harder when it has just jumped about
             nextBreath = rng.range(2.6, 4.8) * (1 - 0.4 * cheering)
-            let mouth = V3(pos.x, bodyY, pos.z) + fwd * (Bot.halfD * s + 0.015) + V3(0, -0.03 * s, 0)
+            let mouth = V3(pos.x, bodyY, pos.z) + fwd * (Bot.halfD * s + 0.015) + V3(0, -0.035 * s, 0)
             var delay: Float = 0
             for _ in 0..<(3 + rng.int(4)) {
                 bubbles.append(Bubble(p: mouth + V3(rng.range(-0.01, 0.01), 0, rng.range(-0.01, 0.01)),
@@ -438,9 +484,26 @@ final class Bot {
         box(buf, cam, c, r * w, up * h, f * d, mat: Mat.bot, oid: oid)
 
         // the air tank on its back, standing up, and the valve on top of it
-        let tc = c - f * (d + 0.03 * s) + up * (0.01 * s)
-        box(buf, cam, tc, r * (0.045 * s), up * (0.075 * s), f * (0.03 * s), mat: Mat.gear, oid: oid + 1)
-        box(buf, cam, tc + up * (0.085 * s), r * (0.012 * s), up * (0.012 * s), f * (0.012 * s), mat: Mat.desk, oid: oid + 1)
+        let tr = 0.042 * s, th = 0.08 * s
+        let tc = c - f * (d + tr * 0.9) + up * (0.012 * s)
+        cylinder(buf, cam, tc, r, up, f, radius: tr, half: th, oid: oid + 1)
+        let valve = tc + up * (th + tr * 0.55 + 0.012 * s)
+        box(buf, cam, valve, r * (0.016 * s), up * (0.014 * s), f * (0.016 * s), mat: Mat.desk, oid: oid + 10)
+        box(buf, cam, valve + r * (0.02 * s), r * (0.01 * s), up * (0.006 * s), f * (0.006 * s), mat: Mat.desk, oid: oid + 10)
+        // the hose: from the valve, over its shoulder, round to the mouthpiece
+        let mouth = c + f * (d + 0.004) - up * (0.03 * s)
+        let p0 = valve + up * (0.01 * s), p3 = mouth
+        let p1 = p0 + up * (0.05 * s) + r * (0.03 * s)
+        let p2 = c + r * (w + 0.03 * s) + up * (0.02 * s) + f * (d + 0.02 * s)
+        var last = cam.project(p0)
+        let hose = rgb(70, 78, 92)
+        for j in 1...10 {
+            let t = Float(j) / 10, u = 1 - t
+            let q = p0 * (u * u * u) + p1 * (3 * u * u * t) + p2 * (3 * u * t * t) + p3 * (t * t * t)
+            let pq = cam.project(q)
+            buf.stroke(last, pq, hose * 1.6)
+            last = pq
+        }
 
         // legs: from under the corners of the body to where each foot is
         for (i, foot) in feet.enumerated() {
@@ -450,7 +513,7 @@ final class Bot {
 
         // arms: short stubs at the sides; forward and tapping to type, up in the air to cheer
         for side in [Float(1), -1] {
-            let shoulder = c + r * (side * w) + up * (0.005 * s) + f * (0.02 * s)
+            let shoulder = c + r * (side * (w + 0.01 * s)) + up * (0.01 * s) + f * (0.015 * s)
             let rest = r * side + up * -0.25 + f * 0.1
             let tap = sin(time * 17 + (side > 0 ? 0 : .pi) + ph)
             let typeDir = r * (side * 0.3) + up * (-0.55 + 0.3 * tap) + f * 1
@@ -458,8 +521,11 @@ final class Bot {
             let upDir = r * (side * (0.55 + 0.25 * wave)) + up * 1
             var dir = lerp(rest, typeDir, typing)
             dir = norm(lerp(dir, upDir, cheering))
-            let reach: Float = (0.06 + 0.02 * typing) * s
-            beam(buf, cam, shoulder, shoulder + dir * reach, 0.04 * s, side: f, mat: Mat.bot, oid: oid + 6 + (side > 0 ? 0 : 1))
+            let reach: Float = (0.085 + 0.015 * typing) * s
+            let hand = shoulder + dir * reach
+            beam(buf, cam, shoulder, hand, 0.048 * s, side: f, mat: Mat.bot, oid: oid + 6 + (side > 0 ? 0 : 1))
+            // a mitten of a hand at its end
+            box(buf, cam, hand + dir * (0.012 * s), r * (0.032 * s), up * (0.032 * s), f * (0.03 * s), mat: Mat.bot, oid: oid + 8 + (side > 0 ? 0 : 1))
         }
     }
 
@@ -478,8 +544,8 @@ final class Bot {
         // the eyes: two tall dark bars, moved to where it looks
         let eh: Float = blink > 0 ? 0.04 : 0.3
         let cx = look.x * 0.2, cy = my + look.y * 0.06
-        for e: Float in [-0.32, 0.32] {
-            if abs(u - (e + cx)) < 0.11 && abs(v - cy) < eh {
+        for e: Float in [-0.3, 0.3] {
+            if abs(u - (e + cx)) < 0.14 && abs(v - cy) < eh {
                 return blink > 0 ? (ch("-"), rgb(60, 30, 24)) : (0, .zero)
             }
         }
@@ -525,7 +591,7 @@ final class Workshop: Habitat {
     /// how big the bots and their computers are next to the reef's crab
     static let unit: Float = 1.15
     static let botOid: UInt16 = 2000
-    static let botOids: UInt16 = 10
+    static let botOids: UInt16 = 12
     static let termOid: UInt16 = 1900
     static let sparkOid: UInt16 = 1800
 
@@ -582,7 +648,8 @@ final class Workshop: Habitat {
         }
 
         // the bots, scattered over the sand clear of each other
-        let n = landscape ? 5 : 4
+        // anywhere from one to seven of them, different each time
+        let n = 1 + rng.int(7)
         for i in 0..<n {
             var p = V3.zero, room: Float = -1
             for _ in 0..<24 {
@@ -606,7 +673,7 @@ final class Workshop: Habitat {
 
     /// A place on the sand in view, for a bot to go to.
     private func place(_ rng: inout RNG) -> V3 {
-        let z = rng.range(-0.45, zFront - 0.15)
+        let z = rng.range(-0.45, zFront - 0.6)
         let half = max(visW * 0.5 * (cam.pos.z - z) / cam.pos.z - 0.32, 0.3)
         let x = rng.range(-half, half)
         return V3(x, seabed.height(x, z), z)
@@ -644,10 +711,13 @@ final class Workshop: Habitat {
     /// Bots do not walk through each other or through the desks.
     func keepClear(_ b: Bot) {
         for o in bots where o !== b {
-            var d = b.pos - o.pos
-            d.y = 0
-            let dist = simd_length(d), room = 0.5 * (b.s + o.s) / 2
-            if dist < room && dist > 1e-4 { b.pos += d / dist * (room - dist) * 0.5 }
+            // one in front of another hides it, so depth counts for less than side to side
+            let d = V3(b.pos.x - o.pos.x, 0, (b.pos.z - o.pos.z) * 0.45)
+            let dist = simd_length(d), room = 0.55 * (b.s + o.s) / 2
+            if dist < room && dist > 1e-4 {
+                let push = d / dist * (room - dist) * 0.25
+                b.pos += V3(push.x, 0, push.z / 0.45 * 0.5)
+            }
         }
         for t in terminals {
             var d = b.pos - t.pos
@@ -658,7 +728,7 @@ final class Workshop: Habitat {
         // and stay in view
         let half = max(visW * 0.5 * (cam.pos.z - b.pos.z) / cam.pos.z - 0.2, 0.3)
         b.pos.x = clampf(b.pos.x, -half - 0.1, half + 0.1)
-        b.pos.z = clampf(b.pos.z, -0.7, zFront)
+        b.pos.z = clampf(b.pos.z, -0.7, zFront - 0.4)
     }
 
     func step(dt: Float, t: Float, rng: inout RNG) {
@@ -773,6 +843,7 @@ final class Workshop: Habitat {
 
     static let sparkRamp: [UInt8] = Array(":=+*x#%&@".utf8)
     static let botRamp: [UInt8] = Array(":=+x#%@".utf8)
+    static let tankRamp: [UInt8] = Array(":|I#H@".utf8)
 
     private func botCell(_ buf: CellBuffer, _ c: Int, _ r: Int, _ i: Int) -> (UInt8, V3) {
         let p = buf.par[i]
@@ -914,15 +985,26 @@ final class Workshop: Habitat {
         case Mat.gear:
             let l = buf.lum[i]
             let e = buf.rim(c, r)
-            buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: true) : (abs(buf.par[i].y) > 0.7 ? ch("=") : ch("#"))
-            buf.color[i] = tankTint * (0.4 + 0.6 * l)
+            let v = buf.par[i].y
+            if e.edge {
+                buf.glyph[i] = rimGlyph(e.gx, e.gy, round: true)
+                buf.color[i] = tankTint * (0.45 + 0.5 * l)
+            } else if v > 0.45 && v < 0.75 {
+                // a dark band round the neck of the tank
+                buf.glyph[i] = ch("=")
+                buf.color[i] = rgb(60, 66, 80) * (0.8 + 0.6 * l)
+            } else {
+                let ramp = Workshop.tankRamp
+                buf.glyph[i] = ramp[min(Int(pow(l, 0.85) * Float(ramp.count)), ramp.count - 1)]
+                buf.color[i] = tankTint * (0.4 + 0.65 * l)
+            }
             return true
         case Mat.desk:
             let l = buf.lum[i]
             let e = buf.rim(c, r)
             // drawn in outline, faintly, so the bots stand out in front of them
-            buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: false) : ((c + r) % 2 == 0 && l > 0.5 ? ch(".") : 0)
-            buf.color[i] = deskTint * (0.3 + 0.45 * l)
+            buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: false) : (l > 0.7 ? ch("=") : ch(":"))
+            buf.color[i] = deskTint * (e.edge ? 0.4 + 0.5 * l : 0.25 + 0.35 * l)
             return true
         case Mat.screen:
             let id = buf.oid[i]
