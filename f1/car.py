@@ -24,8 +24,8 @@ PALETTE = np.array([
 # how shiny each is
 GLOSS = np.array([0, 0.55, 0.35, 0.6, 0.6, 0.08, 0.1, 0.2], np.float32)
 
-WHEELBASE = 3.6
-TRACK = 1.6
+WHEELBASE = 3.64
+TRACK = 1.58
 R_WHEEL = 0.36
 
 
@@ -177,7 +177,7 @@ class Car:
         return self.to_world(np.array([[-WHEELBASE / 2 - 0.15, 0.08, TRACK / 2], [-WHEELBASE / 2 - 0.15, 0.08, -TRACK / 2]], np.float32))
 
     def tail_light(self):
-        return self.to_world(np.array([-2.45, 0.45, 0], np.float32))
+        return self.to_world(np.array([-2.50, 0.36, 0], np.float32))
 
 
 @njit(fastmath=True, inline="always")

@@ -10,12 +10,13 @@ Livery in the spirit of the reference (matte navy, red, yellow), with no
 names, logos or text.
 """
 import math
+import os
 
 import numpy as np
 from numba import njit, prange
 
 # materials
-NAVY, NAVY2, RED, YELLOW, TYRE, RIM, DARK, CARBON, HELMET, VISOR, INLET, METAL, LIGHT, PAINT = range(1, 15)
+NAVY, NAVY2, RED, YELLOW, TYRE, RIM, DARK, CARBON, HELMET, VISOR, INLET, METAL, LIGHT, PAINT, TEX = range(1, 16)
 PALETTE = np.zeros((16, 3), np.float32)
 PALETTE[NAVY] = (0.012, 0.020, 0.075)     # matte navy
 PALETTE[NAVY2] = (0.008, 0.013, 0.045)    # darker navy panels
@@ -44,9 +45,10 @@ GLOSS[VISOR] = 1.0
 GLOSS[METAL] = 0.8
 GLOSS[LIGHT] = 0.5
 GLOSS[PAINT] = 0.25
+GLOSS[TEX] = 0.3
 
-WHEELBASE = 3.6
-TRACK = 1.6
+WHEELBASE = 3.64
+TRACK = 1.58
 R_WHEEL = 0.36
 R_RIM = 0.235
 WHEELS = np.array([   # centre x, z, half width
@@ -500,6 +502,37 @@ def build():
 
 
 BODY, WHEEL = build()
+# per-vertex texture coordinates and which colour map (-1: none)
+BODY_UV = np.zeros((len(BODY[0]), 3), np.float32)
+BODY_UV[:, 2] = -1
+TEX_MAPS = None
+
+
+def _use_model(folder):
+    """Replace the hand-built body with a real car model (see rb19.py); the
+    wheels stay ours, since the game model leaves them to the game."""
+    global BODY, BODY_UV, TEX_MAPS
+    import rb19
+    m = rb19.build(folder)
+    P, Nn, T = m["P"], m["N"], m["T"]
+    names = [str(n) for n in m["names"]]
+    obj = m["tri_obj"]
+    mat = np.full(len(T), TEX, np.int32)
+    for i, n in enumerate(names):
+        if n == "rear_light_on":
+            mat[obj == i] = LIGHT
+    # each triangle its own vertices are not needed: the model already splits them at hard edges
+    texid = np.full(len(P), -1, np.float32)
+    texid[T.ravel()] = np.repeat(m["tri_mat"], 3)
+    uv = np.concatenate([m["UV"], texid[:, None]], 1).astype(np.float32)
+    BODY = (P.astype(np.float32), Nn.astype(np.float32), T.astype(np.int32), mat, np.zeros(len(P), np.int32))
+    BODY_UV = uv
+    TEX_MAPS = m["maps"]
+
+
+_MODEL = os.environ.get("F1_MODEL", "/mnt/project-files/f1-video/model")
+if _MODEL and os.path.isdir(_MODEL) and any(f.endswith(".gp4") for f in os.listdir(_MODEL)):
+    _use_model(_MODEL)
 
 
 def wheel_vertices(steer):

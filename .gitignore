@@ -3,3 +3,6 @@ build/
 *.wav
 promo/
 __pycache__/
+*.gp4
+*.tex
+rb19_cache.npz

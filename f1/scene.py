@@ -11,7 +11,7 @@ import numpy as np
 
 import carmesh as cm
 from car import Car
-from carmesh import PALETTE, GLOSS, TYRE, RIM, LIGHT, PAINT
+from carmesh import PALETTE, GLOSS, TYRE, RIM, LIGHT, PAINT, TEX
 from render import Camera, march, sprites, upsample, aces, value_noise, detail_noise
 from smoke import Smoke
 
@@ -123,9 +123,10 @@ class Scene:
         z = (d @ cam.fwd).astype(np.float32)
         sx = (Ww / 2 + (d @ cam.right) * f / z).astype(np.float32)
         sy = (Hh / 2 - (d @ cam.up) * f / z).astype(np.float32)
-        attr = np.concatenate([L, Nw], 1).astype(np.float32)
+        uvt = np.concatenate([cm.BODY_UV, np.tile(np.array([[0, 0, -1]], np.float32), (len(L) - len(cm.BODY_UV), 1))])
+        attr = np.concatenate([L, Nw, uvt], 1).astype(np.float32)
         zb = np.full((Hh, Ww), 1e30, np.float32)
-        out = np.zeros((Hh, Ww, 6), np.float32)
+        out = np.zeros((Hh, Ww, 9), np.float32)
         m_car = np.zeros((Hh, Ww), np.int32)
         cm.rasterize(sx, sy, z, attr, F, M, Ww, Hh, 32, zb, out, m_car)
         hit = zb < 1e29
@@ -133,6 +134,9 @@ class Scene:
         n_car = out[..., 3:6]
         n_car /= np.maximum(np.linalg.norm(n_car, axis=-1, keepdims=True), 1e-6)
         lp = out[..., 0:3]
+        if not hasattr(self, '_uvt'):
+            self._uvt = {}
+        self._uvt[dirs.shape] = out[..., 6:9].copy()
         dy = dirs[..., 1]
         t_g = np.where(dy < -1e-4, -self.cam.pos[1] / np.minimum(dy, -1e-4), 1e30).astype(np.float32)
         return t_car, n_car, m_car, lp, t_g
@@ -216,6 +220,16 @@ class Scene:
         pt = mm == PAINT
         if pt.any():
             base[pt], gloss[pt] = cm.livery(q[pt])
+        tx = mm == TEX
+        if tx.any() and cm.TEX_MAPS is not None:
+            uvt = self._uvt[dirs.shape][idx][tx]
+            maps = cm.TEX_MAPS
+            S = maps.shape[1]
+            ti = np.clip(np.round(uvt[:, 2]).astype(np.int64), 0, len(maps) - 1)
+            u = np.mod(uvt[:, 0], 1.0) * (S - 1)
+            v = np.mod(uvt[:, 1], 1.0) * (S - 1)
+            c = maps[ti, v.astype(np.int64), u.astype(np.int64)]
+            base[tx] = (c ** 2.2) * 0.9
         # wheels: where on the wheel, in its own turning frame
         wh = (mm == TYRE) | (mm == RIM)
         if wh.any():
