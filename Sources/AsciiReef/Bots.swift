@@ -191,6 +191,8 @@ final class Bot {
         case cheer(Float)
         case turn(Float)
         case rest(Float)
+        /// turn to face whoever looks at the screen and wave at them
+        case wave(Float)
     }
 
     private struct Foot {
@@ -222,6 +224,8 @@ final class Bot {
     var typing: Float = 0
     /// 0...1: arms up in the air
     var cheering: Float = 0
+    /// 0...1: one hand up, waving at the screen
+    var waving: Float = 0
     private var hop: Float = 0
     private var hopV: Float = 0
     private var tilt: Float = 0
@@ -270,7 +274,7 @@ final class Bot {
         clock += dt
         var speed: Float = 0
         var turnTo: Float? = nil
-        var wantType: Float = 0, wantCheer: Float = 0
+        var wantType: Float = 0, wantCheer: Float = 0, wantWave: Float = 0
 
         switch task {
         case .wander(let target):
@@ -311,6 +315,17 @@ final class Bot {
         case .turn(let to):
             turnTo = to
             if abs(wrapAngle(to - yaw)) < 0.05 { task = .look(rng.range(1, 3)) }
+        case .wave(var left):
+            // face the eye first, on the spot; then the hand goes up and waves
+            let eye = place.cam.pos
+            let toEye = atan2(eye.x - pos.x, eye.z - pos.z)
+            turnTo = toEye
+            lookTo = SIMD2(0, 0.15)
+            if abs(wrapAngle(toEye - yaw)) < 0.2 {
+                wantWave = 1
+                left -= dt
+            }
+            task = left <= 0 ? .look(rng.range(1, 2.5)) : .wave(left)
         case .rest(var left):
             left -= dt
             lookTo = SIMD2(0.4 * sin(clock * 0.3 + ph), 0)
@@ -330,6 +345,7 @@ final class Bot {
 
         typing += (wantType - typing) * min(1, dt * 5)
         cheering += (wantCheer - cheering) * min(1, dt * 6)
+        waving += (wantWave - waving) * min(1, dt * 5)
 
         // a hop when cheering: a little jump and down again
         if hopV != 0 || hop > 0 {
@@ -386,7 +402,8 @@ final class Bot {
         }
         if r < 0.72 { return .wander(place.somewhere(&rng, from: self)) }
         if r < 0.85 { return .look(rng.range(2, 5)) }
-        if r < 0.93 { return .cheer(rng.range(1.5, 2.4)) }
+        if r < 0.9 { return .cheer(rng.range(1.5, 2.4)) }
+        if r < 0.96 { return .wave(rng.range(2.5, 4)) }
         return .turn(wrapAngle(yaw + (rng.uni() < 0.5 ? 1 : -1) * rng.range(1.6, 3.1)))
     }
 
@@ -521,6 +538,11 @@ final class Bot {
             let upDir = r * (side * (0.55 + 0.25 * wave)) + up * 1
             var dir = lerp(rest, typeDir, typing)
             dir = norm(lerp(dir, upDir, cheering))
+            if side > 0 {
+                // the waving hand: up beside the head, swinging from side to side
+                let sway = sin(time * 8 + ph)
+                dir = norm(lerp(dir, r * (0.35 + 0.45 * sway) + up * 1 + f * 0.25, waving))
+            }
             let reach: Float = (0.085 + 0.015 * typing) * s
             let hand = shoulder + dir * reach
             beam(buf, cam, shoulder, hand, 0.048 * s, side: f, mat: Mat.bot, oid: oid + 6 + (side > 0 ? 0 : 1))
@@ -587,6 +609,7 @@ final class Workshop: Habitat {
     private var spin: Float = 0
     private var sway: Float = 0
     private var bobY: Float = 0
+    private var nextWave: Float = 8
 
     /// how big the bots and their computers are next to the reef's crab
     static let unit: Float = 1.15
@@ -736,6 +759,14 @@ final class Workshop: Habitat {
         spin = t * 0.06
         sway = 0.22 * sin(t * 0.17)
         bobY = 0.025 * sin(t * 0.29)
+        nextWave -= dt
+        if nextWave <= 0 {
+            nextWave = rng.range(15, 35)
+            let free = bots.filter {
+                switch $0.task { case .type, .goType, .wave: return false; default: return true }
+            }
+            if !free.isEmpty { free[rng.int(free.count)].task = .wave(rng.range(2.5, 4)) }
+        }
         for b in bots { b.update(dt: dt, t: t, rng: &rng, place: self) }
         for term in terminals { term.step(dt) }
         for i in 0..<snow.count {
