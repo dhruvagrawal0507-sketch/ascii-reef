@@ -248,17 +248,17 @@ class Scene:
             spin = np.where(wi < 2, car.spin_front, car.spin_rear)
             rate = np.abs(np.where(wi < 2, car.rate_front, car.rate_rear))
             sidewall = (mm[wh] == TYRE) & (np.abs(vz) > wc[:, 2] * 0.8)
-            ring = sidewall & (r > 0.284) & (r < 0.304)
+            # soft-compound tyre: a broad red band round the sidewall, a thin one nearer the rim
+            ring = sidewall & (r > 0.291) & (r < 0.307)
             b = base[wh]
-            b = np.where(ring[:, None], np.array([0.75, 0.02, 0.03], np.float32), b)
-            # rim: five spokes catching the light, smeared round when the wheel spins fast
-            nsp = 5
-            blur = np.exp(-(rate * (1 / 60) * nsp / 2.0) ** 2)
-            spoke = 0.5 + 0.5 * np.cos(nsp * (ang + spin))
-            spoke = (spoke ** 6) * blur + 0.18 * (1 - blur)
+            b = np.where(ring[:, None], np.array([0.70, 0.02, 0.03], np.float32), b)
+            # rims behind black aero covers (as on the 2022+ cars): flat black disc,
+            # a dark metal lip at the edge, the wheel nut in the middle
             rim = mm[wh] == RIM
-            bright = np.where(rim & (r > 0.06), 0.01 + 0.10 * spoke, 0.0)
-            b = np.where(rim[:, None], np.array([0.012, 0.012, 0.014], np.float32) + bright[:, None], b)
+            lip = rim & (r > 0.212)
+            nut = rim & (r < 0.045)
+            rb = np.where(lip, 0.035, np.where(nut, 0.03, 0.008 + 0.006 * (r / 0.21)))
+            b = np.where(rim[:, None], rb[:, None] * np.array([1.0, 1.0, 1.08], np.float32), b)
             base[wh] = b
         nk = np.clip(nn @ L_KEY, 0, 1)
         nb = np.clip(nn @ L_BACK, 0, 1)

@@ -96,6 +96,8 @@ def main():
         for s in sorted(stills):
             advance_to(base + s)
             lay = scene.render()
+            if os.environ.get("DUMP_LAYERS"):
+                np.savez_compressed(f"{args.out}_{s:05.1f}_layers.npz", **{k: v for k, v in lay.items() if isinstance(v, np.ndarray)})
             pic = ascii_frame(lay)
             Image.fromarray(to8(pic)).save(f"{args.out}_{s:05.1f}.png")
             Image.fromarray(to8(lay["img"])).save(f"{args.out}_{s:05.1f}_raw.png")

@@ -197,7 +197,9 @@ class Asciifier:
         if depth is None:
             depth = np.zeros(mask.shape, np.float32)
         carlum = car @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-        E = self.car_edges(mask, mat, depth, carlum).astype(np.float32)
+        # outlines from the car's geometry only (silhouette, parts, depth steps):
+        # edges inside the paint (lettering, logos) make noise at this size
+        E = self.car_edges(mask, mat, depth, np.zeros_like(carlum)).astype(np.float32)
         T_all = self.cells(trans).mean(1)
         Tq_all = np.clip((T_all - 0.12) / 0.5, 0, 1) * (cov > 0)
         # the ring: cells next to the car (not on it) are darkened, as much as the car shows there
@@ -240,12 +242,12 @@ class Asciifier:
         sat = np.clip(grey + (cc - grey) * 2.0, 0, None)
         hue = sat / np.maximum(sat.max(1, keepdims=True), 1e-4)
         lum_h = hue @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-        lift = np.clip(0.8 - lum_h, 0, 0.6)[:, None]
+        lift = np.clip(0.55 - lum_h, 0, 0.35)[:, None]
         hue = hue * (1 - lift) + lift * np.array([0.55, 0.7, 1.0], np.float32)
         b = np.where(line, 0.95 + 0.05 * ln, 0.6 + 0.4 * ln)
         # behind the characters, the panel's own colour, dim: the car reads as a solid thing
         sat_hue = sat / np.maximum(sat.max(1, keepdims=True), 1e-4)
-        bgc = sat_hue * (0.10 + 0.22 * ln)[:, None]
+        bgc = sat_hue * (0.16 + 0.34 * ln)[:, None]
         cc = hue * b[:, None]
         mt = self.cells(mat.astype(np.float32))[on]
         mo = np.round(np.where(Mc > 0.5, mt, 0)).astype(np.int64)
