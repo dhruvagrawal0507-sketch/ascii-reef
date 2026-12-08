@@ -1,5 +1,8 @@
 import Foundation
 import simd
+#if canImport(IOKit)
+import IOKit.ps
+#endif
 
 // The Claude scene: a very large Claude spark turning slowly over the uneven sand, and small
 // four-legged Claude bots in dive masks with air tanks on their backs around it. They walk about,
@@ -14,6 +17,37 @@ extension Mat {
     static let screen: UInt8 = 19  // the glass of a monitor
     static let crate: UInt8 = 20   // a cardboard box a bot carries about
     static let mug: UInt8 = 21     // a coffee mug
+    static let clamShell: UInt8 = 22  // the little clam that hides the pearl
+    static let bigBubble: UInt8 = 23  // the big bubble a tank burps out
+    static let pearl: UInt8 = 24   // the pearl, glowing
+    static let bottle: UInt8 = 25  // the bottle with a message in it, and the note
+    static let lamp: UInt8 = 26    // a headlamp, at night
+}
+
+/// Whether the Mac is running on its battery, or in Low Power Mode: then one bot does the gardening.
+enum PowerCheck {
+    static func onBattery() -> Bool {
+        #if canImport(IOKit)
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return true }
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let kind = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return false }
+        return (kind as String) == "Battery Power"
+        #else
+        return false
+        #endif
+    }
+}
+
+/// A flat round disc that always faces the eye: a bubble, a pearl. Its cells carry (u, v, 0), -1...1 across it.
+private func disc(_ buf: CellBuffer, _ cam: Camera, _ c: V3, radius: Float, mat: UInt8, oid: UInt16) {
+    let n = 18
+    let mid = Vtx(s: cam.project(c), lum: 1, p: V3(0, 0, 0))
+    for k in 0..<n {
+        let a0 = Float(k) / Float(n) * TAU, a1 = Float(k + 1) / Float(n) * TAU
+        let p0 = c + V3(cos(a0), sin(a0), 0) * radius, p1 = c + V3(cos(a1), sin(a1), 0) * radius
+        buf.tri(mid, Vtx(s: cam.project(p0), lum: 1, p: V3(cos(a0), sin(a0), 0)),
+                Vtx(s: cam.project(p1), lum: 1, p: V3(cos(a1), sin(a1), 0)), mat: mat, oid: oid)
+    }
 }
 
 /// Claude orange, and the colours of what goes with it.
@@ -119,6 +153,8 @@ final class Terminal {
     var helper: Bot?
     /// a coffee mug left on the desk
     var mug = false
+    /// a pearl on a little stand, brought here from a clam
+    var trophy = false
 
     static let width: Float = 0.22 * Workshop.unit
     static let height: Float = 0.12 * Workshop.unit
@@ -179,6 +215,17 @@ final class Terminal {
         if mug {
             drawMug(buf, cam, at: pos + up * h + side * (w / 2 - 0.03 * u) + out * (d / 2 - 0.04 * u), side: side, out: out, size: u, oid: oid + 2)
         }
+        if trophy {
+            let foot = trophyAt - up * (0.026 * u)
+            box(buf, cam, foot, side * (0.016 * u), up * (0.007 * u), out * (0.016 * u), mat: Mat.desk, oid: oid + 2)
+            disc(buf, cam, trophyAt, radius: 0.016 * u, mat: Mat.pearl, oid: Workshop.pearlOid + 1 + (oid - Workshop.termOid) / 3)
+        }
+    }
+
+    /// where the pearl sits on the desk
+    var trophyAt: V3 {
+        let u = Workshop.unit
+        return pos + V3(0, Terminal.height + 0.04 * u, 0) - side * (Terminal.width / 2 - 0.03 * u) + out * (Terminal.depth / 2 - 0.035 * u)
     }
 
     /// The text on the screen at (u, v) of its glass.
@@ -273,14 +320,45 @@ final class Bot {
         case follow(Float)
         /// on its way to a box, to carry it somewhere else
         case fetch(Crate)
+        /// in the morning: out of sight for a while, then walking in from the side
+        case offstage(Float, V3)
+        case enter(V3)
+        /// at night: off to the pile, to sleep there till morning
+        case goSleep(V3)
+        /// on battery: off to the sea grass, then trimming it and planting more
+        case goGarden(V3)
+        case tend(Float, Float)
+        /// after the big bubble its tank burped out
+        case chase
+        /// sweeping a metal detector over the sand on its way somewhere; then it has found the clam
+        case detect(V3, Float)
+        case found
+        /// coming over to see the pearl
+        case gather(V3)
+        /// taking the pearl to a desk
+        case deliver(Terminal)
+        /// to the bottle that sank, then holding up the note that was in it
+        case goBottle
+        case read(Float)
+        /// walking into the kelp; caught in it; pulling another one out of it from one side or the other
+        case toKelp(V3)
+        case tangled(Float)
+        case rescue(Bot, Float)
     }
 
-    enum Load { case crate(Crate), mug }
+    enum Load { case crate(Crate), mug, pearl, bottle }
 
     /// on its way to talk to this one, or talking to it: they may stand close
     func talks(to o: Bot) -> Bool {
         switch task {
-        case .meet(let x), .await(let x, _), .chat(let x, _, _): return x === o
+        case .meet(let x), .await(let x, _), .chat(let x, _, _), .rescue(let x, _): return x === o
+        case .tangled: if case .rescue(let x, _) = o.task { return x === self } else { return false }
+        // helping at a computer, side by side with the one it belongs to
+        case .goHelp(let t), .help(let t): return t.user === o
+        case .fix(let t): return t.helper === o
+        case .sleep, .goSleep:
+            // asleep in a heap, close together
+            switch o.task { case .sleep, .goSleep: return true; default: return false }
         default: return false
         }
     }
@@ -292,6 +370,14 @@ final class Bot {
         default: return false
         }
     }
+
+    /// out of sight, or walking in: it may be outside the picture
+    var arriving: Bool {
+        switch task { case .offstage, .enter: return true; default: return false }
+    }
+
+    /// pulling another out of the kelp, and in place to do it
+    var pullingNow: Bool { pulling > 0.6 }
 
     private struct Foot {
         /// where in the body's own frame it belongs (right, forward)
@@ -337,13 +423,28 @@ final class Bot {
     private var banging: Float = 0
     private var sit: Float = 0
     private var carrying: Float = 0
+    /// metal detector out; snipping grass; patting a sprout in; holding a note up; pulling; flailing in the kelp; reaching up
+    private var detecting: Float = 0
+    private var snipping: Float = 0
+    private var planting: Float = 0
+    private var reading: Float = 0
+    private var pulling: Float = 0
+    private var flailing: Float = 0
+    private var reaching: Float = 0
+    /// which it does at the sea grass now: 0 snips, 1 plants
+    private var gardenMove = 0
+    private var gardenMoves = 0
+    /// its body twisted on its legs, as it struggles
+    private var twist: Float = 0
+    /// a headlamp on, at night
+    var lamp = false
     private var asleep = false
     private var nextZed: Float = 0
     private var hop: Float = 0
     private var hopV: Float = 0
     private var tilt: Float = 0
     private var feet: [Foot]
-    private var vel = V3.zero
+    private(set) var vel = V3.zero
     private var nextBreath: Float
     private var group = 0
     private var clock: Float = 0
@@ -374,6 +475,33 @@ final class Bot {
     var fwd: V3 { V3(sin(yaw), 0, cos(yaw)) }
     var right: V3 { V3(cos(yaw), 0, -sin(yaw)) }
 
+    /// Puts it somewhere else at once, feet and all.
+    func move(to p: V3, yaw y: Float, ground: Seabed) {
+        pos = p
+        yaw = y
+        vel = .zero
+        for i in feet.indices {
+            feet[i].at = homeOf(i, ground: ground)
+            feet[i].t = 1
+        }
+    }
+
+    /// Lets go of whatever it has: its computer, what it carries. For when night falls.
+    func dropAll(place: Workshop) {
+        for term in place.terminals {
+            if term.user === self { term.user = nil }
+            if term.helper === self { term.helper = nil }
+        }
+        if case .crate(let c) = load {
+            c.pos = pos + fwd * (0.2 * s)
+            c.pos.y = place.seabed.height(c.pos.x, c.pos.z)
+            c.held = false
+            c.claimed = false
+        }
+        if case .pearl = load, let term = place.terminals.first(where: { !$0.trophy }) { term.trophy = true }
+        load = nil
+    }
+
     private func homeOf(_ i: Int, ground: Seabed?, ahead: V3 = .zero) -> V3 {
         let h = feet[i].home
         var p = pos + right * h.x + fwd * h.y + ahead
@@ -389,6 +517,9 @@ final class Bot {
         var turnTo: Float? = nil
         var wantType: Float = 0, wantCheer: Float = 0, wantWave: Float = 0
         var wantTalk: Float = 0, wantNod: Float = 0, wantFive: Float = 0, wantBang: Float = 0, wantSit: Float = 0
+        var wantDetect: Float = 0, wantSnip: Float = 0, wantPlant: Float = 0, wantRead: Float = 0
+        var wantPull: Float = 0, wantFlail: Float = 0, wantReach: Float = 0, wantTwist: Float = 0
+        var slow: Float = 1
         asleep = false
 
         if awe > 0 {
@@ -417,7 +548,7 @@ final class Bot {
                 case .mug:
                     // the coffee is finished
                     load = nil
-                case nil: break
+                default: break
                 }
             }
         case .goType(let term):
@@ -575,6 +706,164 @@ final class Bot {
                 left = 0
             }
             task = left <= 0 ? .look(rng.range(1, 2)) : .follow(left)
+        case .offstage(var left, let to):
+            left -= dt
+            task = left <= 0 ? .enter(to) : .offstage(left, to)
+        case .enter(let to):
+            (speed, turnTo) = head(to: to, dt: dt)
+            if speed < 0 { speed = 0; task = .look(rng.range(1.5, 3)) }
+        case .goSleep(let to):
+            (speed, turnTo) = head(to: to, dt: dt, near: 0.1)
+            if speed < 0 { speed = 0; task = .sleep(1e9) }
+        case .goGarden(let to):
+            (speed, turnTo) = head(to: to, dt: dt, near: 0.04)
+            if speed < 0 { speed = 0; task = .tend(rng.range(30, 50), 0.6) }
+        case .tend(var left, var act):
+            left -= dt
+            act -= dt
+            let g = place.gardenAt
+            turnTo = atan2(g.x - pos.x, g.z - pos.z)
+            lookTo = SIMD2(0.25 * sin(clock * 0.7), -0.7)
+            if act <= 0 {
+                act = rng.range(2.2, 3)
+                gardenMoves += 1
+                // trims the tallest blade it can reach, or plants a new one
+                gardenMove = rng.uni() < 0.6 && place.snip(by: self, rng: &rng) ? 0 : (place.sow(by: self, rng: &rng) ? 1 : 2)
+            }
+            if gardenMove == 0 { wantSnip = 1 } else if gardenMove == 1 { wantPlant = 1; wantSit = 0.6 }
+            if !place.battery || left <= 0 {
+                task = .look(rng.range(1.5, 3))
+            } else if gardenMoves >= 4 && act > 2 {
+                // round to another side of the patch
+                gardenMoves = 0
+                task = .goGarden(place.gardenSpot(&rng))
+            } else {
+                task = .tend(left, act)
+            }
+        case .chase:
+            guard let bb = place.big, bb.chaser === self else { task = .look(rng.range(1, 2)); break }
+            let d = V3(bb.p.x - pos.x, 0, bb.p.z - pos.z)
+            let up = bb.p.y - bodyY
+            lookTo = SIMD2(clampf(simd_dot(d, right) * 3, -1, 1), clampf(up * 3, -0.3, 1))
+            if bb.falling {
+                // it is coming down: stand still under it, looking up
+                turnTo = atan2(d.x, d.z)
+            } else {
+                let far = simd_length(d)
+                (speed, turnTo) = head(to: bb.p - norm(d, fwd) * (0.1 * s), dt: dt, near: 0.06)
+                if speed < 0 { speed = 0 }
+                speed *= 1.5
+                // little hops after it, arms up, when it is close
+                if far < 0.45 * s && hop <= 0 && hopV <= 0 && rng.uni() < dt * 1.6 { hopV = 0.55 * s }
+                wantReach = hop > 0.005 * s || far < 0.3 * s ? 1 : 0.3
+            }
+        case .detect(let to, var left):
+            left -= dt
+            wantDetect = 1
+            slow = 0.55
+            lookTo = SIMD2(0.25 * sin(clock * 1.3), -0.65)
+            (speed, turnTo) = head(to: to, dt: dt, near: 0.05)
+            if speed < 0 {
+                speed = 0
+                if left <= 0 {
+                    task = .found
+                    place.clamFound(by: self, rng: &rng)
+                } else {
+                    task = .detect(place.somewhere(&rng, from: self), left)
+                }
+            } else {
+                task = .detect(to, left)
+            }
+        case .found:
+            guard let h = place.hunt else { task = .look(rng.range(1, 2)); break }
+            wantDetect = h.stage < 2 ? 1 : 0
+            let d = h.at - pos
+            turnTo = atan2(d.x, d.z)
+            lookTo = SIMD2(0, -0.6)
+            // the pearl! arms up
+            if h.stage == 2 && h.t < 1.6 { wantCheer = 1; lookTo = SIMD2(0, 0.3) }
+        case .gather(let to):
+            (speed, turnTo) = head(to: to, dt: dt, near: 0.05)
+            if speed < 0 {
+                speed = 0
+                task = .notice(place.hunt.map { $0.at + V3(0, 0.03, 0) } ?? to, rng.range(4, 6))
+            }
+        case .deliver(let term):
+            let spot = term.user === self ? term.spot : term.helpSpot
+            (speed, turnTo) = head(to: spot, dt: dt)
+            if speed < 0 {
+                speed = 0
+                term.trophy = true
+                if term.user === self { term.user = nil }
+                load = nil
+                task = .cheer(rng.range(1.6, 2.2))
+            }
+        case .goBottle:
+            guard let bt = place.bottle, bt.landed, !bt.rising else { task = .look(rng.range(1, 2)); break }
+            (speed, turnTo) = head(to: bt.p - norm(V3(bt.p.x - pos.x, 0, bt.p.z - pos.z), fwd) * (0.2 * s), dt: dt, near: 0.05)
+            if speed < 0 {
+                speed = 0
+                bt.open = true
+                load = .bottle
+                task = .read(rng.range(6, 7.5))
+            }
+        case .read(var left):
+            // turns to the eye and holds the note up for it to read
+            let eye = place.cam.pos
+            let toEye = atan2(eye.x - pos.x, eye.z - pos.z)
+            turnTo = toEye
+            lookTo = SIMD2(0, 0.1)
+            if abs(wrapAngle(toEye - yaw)) < 0.3 {
+                wantRead = 1
+                left -= dt
+            }
+            if left <= 0 {
+                load = nil
+                place.bottle?.rising = true
+                task = .cheer(rng.range(1, 1.5))
+            } else {
+                task = .read(left)
+            }
+        case .toKelp(let to):
+            (speed, turnTo) = head(to: to, dt: dt, near: 0.05)
+            if speed < 0 {
+                speed = 0
+                task = .tangled(rng.range(8, 9.5))
+                place.callRescue(self, rng: &rng)
+            }
+        case .tangled(var left):
+            // caught: it twists and flails, eyes darting
+            left -= dt
+            wantFlail = 1
+            wantTwist = 0.3 * sin(clock * 5.5) + 0.12 * sin(clock * 9.1)
+            glance(rng: &rng, up: false)
+            // helpers pulling get it out sooner
+            let pullers = place.bots.filter { if case .rescue(let x, _) = $0.task { return x === self && $0.pullingNow } else { return false } }.count
+            left -= dt * 1.2 * Float(pullers)
+            if left <= 0 {
+                // free! a hop away from the kelp and a cheer
+                hopV = 0.6 * s
+                vel = norm(V3(pos.x - place.kelpAt.x, 0, pos.z - place.kelpAt.z), V3(1, 0, 0)) * (0.25 * s)
+                task = .cheer(rng.range(1.6, 2.2))
+            } else {
+                task = .tangled(left)
+            }
+        case .rescue(let other, let side):
+            guard case .tangled = other.task else { task = .cheer(rng.range(1, 1.6)); break }
+            // stand off to one side of it, away from the kelp, and pull
+            let away = norm(V3(other.pos.x - place.kelpAt.x, 0, other.pos.z - place.kelpAt.z), V3(1, 0, 0))
+            let a = side * 0.6
+            let dir = V3(away.x * cos(a) - away.z * sin(a), 0, away.x * sin(a) + away.z * cos(a))
+            let spot = other.pos + dir * (0.4 * s)
+            let d = V3(other.pos.x - pos.x, 0, other.pos.z - pos.z)
+            if simd_length(V3(spot.x - pos.x, 0, spot.z - pos.z)) > 0.06 {
+                (speed, turnTo) = head(to: spot, dt: dt, near: 0.06)
+                if speed < 0 { speed = 0 }
+            } else {
+                turnTo = atan2(d.x, d.z)
+                if abs(wrapAngle(atan2(d.x, d.z) - yaw)) < 0.35 { wantPull = 1 }
+            }
+            lookTo = SIMD2(0, 0)
         case .fetch(let crate):
             // it walks up to the box, bends to it and picks it up
             (speed, turnTo) = head(to: crate.pos - norm(crate.pos - pos, V3(0, 0, 1)) * (0.2 * s), dt: dt)
@@ -588,6 +877,13 @@ final class Bot {
         }
         // with its arms full it walks, but does not type or throw its hands up
         if load != nil { wantCheer = 0; wantType = 0 }
+        speed *= slow
+        // a long time walking and not there yet: something is in the way, so it does without
+        walking = speed > 0 ? walking + dt : 0
+        if walking > 35 {
+            walking = 0
+            giveUp(&rng)
+        }
 
         // turning: on the spot it goes slower and the legs walk it round
         if let to = turnTo {
@@ -608,7 +904,17 @@ final class Bot {
         fiving += (wantFive - fiving) * min(1, dt * 7)
         banging += (wantBang - banging) * min(1, dt * 6)
         sit += (wantSit - sit) * min(1, dt * 1.5)
-        carrying += ((load != nil ? 1 : 0) - carrying) * min(1, dt * 5)
+        let holding: Float
+        switch load { case .crate, .mug, .pearl: holding = 1; default: holding = 0 }
+        carrying += (holding - carrying) * min(1, dt * 5)
+        detecting += (wantDetect - detecting) * min(1, dt * 4)
+        snipping += (wantSnip - snipping) * min(1, dt * 5)
+        planting += (wantPlant - planting) * min(1, dt * 4)
+        reading += (wantRead - reading) * min(1, dt * 4)
+        pulling += (wantPull - pulling) * min(1, dt * 5)
+        flailing += (wantFlail - flailing) * min(1, dt * 6)
+        reaching += (wantReach - reaching) * min(1, dt * 6)
+        twist += (wantTwist - twist) * min(1, dt * 8)
 
         // a hop when cheering: a little jump and down again
         if hopV != 0 || hop > 0 {
@@ -630,6 +936,10 @@ final class Bot {
         // nodding along while the other talks; drooping forward asleep
         lean -= nodding * 0.09 * (0.5 + 0.5 * sin(clock * 5))
         if asleep { lean = -0.12 + 0.03 * sin(clock * 1.3) }
+        // leaning back to pull, with a tug now and then; bending to the sand to plant
+        lean += pulling * (0.2 + 0.06 * sin(clock * 6))
+        lean -= planting * 0.15
+        lean += reaching * 0.12
         tilt += (lean - tilt) * min(1, dt * 4)
 
         stepFeet(dt: dt, ground: place.seabed)
@@ -640,11 +950,32 @@ final class Bot {
         breathe(dt: dt, rng: &rng, top: place.topY)
     }
 
+    private var walking: Float = 0
+
+    private func giveUp(_ rng: inout RNG) {
+        switch task {
+        case .goType(let term):
+            if term.user === self { term.user = nil }
+            task = .look(rng.range(1, 2))
+        case .deliver(let term):
+            term.trophy = true
+            if term.user === self { term.user = nil }
+            load = nil
+            task = .cheer(rng.range(1.2, 1.8))
+        case .goSleep: task = .sleep(1e9)
+        case .goGarden: task = .tend(rng.range(20, 35), 0.5)
+        case .gather(let at): task = .notice(at, rng.range(3, 5))
+        case .toKelp: task = .look(rng.range(1, 2))
+        case .enter, .offstage, .chase, .detect: break
+        default: task = .look(rng.range(1, 2))
+        }
+    }
+
     /// Turn to the target, then walk to it. Negative speed: it is there.
-    private func head(to target: V3, dt: Float) -> (Float, Float?) {
+    private func head(to target: V3, dt: Float, near: Float = 0.03) -> (Float, Float?) {
         let d = V3(target.x - pos.x, 0, target.z - pos.z)
         let dist = simd_length(d)
-        if dist < 0.03 { return (-1, nil) }
+        if dist < near { return (-1, nil) }
         let want = atan2(d.x, d.z)
         let off = abs(wrapAngle(want - yaw))
         // far off its way: it turns on the spot first
@@ -662,8 +993,17 @@ final class Bot {
     }
 
     private func pick(_ rng: inout RNG, _ place: Workshop) -> Task {
-        let r = rng.uni()
-        if load == nil && rng.uni() < 0.05 { return .sleep(rng.range(8, 14)) }
+        // the one up at night works on, by the light of its lamp
+        if lamp {
+            if rng.uni() < 0.7, let term = place.freeTerminal(near: pos, rng: &rng) { term.user = self; return .goType(term) }
+            return rng.uni() < 0.5 ? .look(rng.range(2, 4)) : .wander(place.somewhere(&rng, from: self))
+        }
+        // on battery one of them sees to the garden
+        if place.gardener === self && place.battery && load == nil && rng.uni() < 0.6 { return .goGarden(place.gardenSpot(&rng)) }
+        // in the afternoon they are busiest: more typing, no naps
+        let busy = place.dayPart == .afternoon
+        let r = rng.uni() * (busy ? 0.62 : 1)
+        if load == nil && !busy && rng.uni() < 0.05 { return .sleep(rng.range(8, 14)) }
         if load == nil && rng.uni() < 0.1, let c = place.looseCrate(near: pos) {
             c.claimed = true
             return .fetch(c)
@@ -766,7 +1106,8 @@ final class Bot {
 
     /// The body's own axes now: across, up and forward, leaning back by `tilt`.
     private var frame: (V3, V3, V3) {
-        let r = right, f0 = fwd
+        let a = yaw + twist
+        let r = V3(cos(a), 0, -sin(a)), f0 = V3(sin(a), 0, cos(a))
         let up = V3(0, cos(tilt), 0) - f0 * sin(tilt)
         let f = f0 * cos(tilt) + V3(0, sin(tilt), 0)
         return (r, up, f)
@@ -806,6 +1147,12 @@ final class Bot {
             beam(buf, cam, hip, foot.at + V3(0, 0.004, 0), 0.034 * s, side: f, mat: Mat.bot, oid: oid + 2 + UInt16(i))
         }
 
+        // a headlamp on its brow, at night
+        if lamp {
+            box(buf, cam, c + up * (h + 0.01 * s) + f * (d * 0.55), r * (0.022 * s), up * (0.01 * s), f * (0.02 * s), mat: Mat.desk, oid: oid + 14)
+            box(buf, cam, c + up * (h + 0.012 * s) + f * (d * 0.55 + 0.02 * s), r * (0.014 * s), up * (0.008 * s), f * (0.003 * s), mat: Mat.lamp, oid: oid + 15)
+        }
+
         // what it carries, held in front
         let held = c + f * (d + 0.045 * s) - up * (0.01 * s)
         switch load {
@@ -815,42 +1162,124 @@ final class Bot {
             box(buf, cam, held, r * (0.06 * s), up * (0.045 * s), f * (0.04 * s), mat: Mat.crate, oid: oid + 11)
         case .mug:
             drawMug(buf, cam, at: held - up * (0.02 * s), side: r, out: f, size: s, oid: oid + 11)
-        case nil: break
+        case .pearl:
+            disc(buf, cam, held + up * (0.01 * s), radius: 0.02 * s, mat: Mat.pearl, oid: oid + 11)
+        default: break
         }
 
-        // arms: short stubs at the sides; forward and tapping to type, up in the air to cheer
+        // arms: an upper arm from the shoulder to the elbow, and a thinner forearm from there to the hand.
+        // Both joints turn freely: each pose says where the upper arm points and where the forearm points.
+        let stride = min(simd_length(vel) / (0.11 * s), 1)
+        var hands: [V3] = []
         for side in [Float(1), -1] {
-            let shoulder = c + r * (side * (w + 0.01 * s)) + up * (0.01 * s) + f * (0.015 * s)
-            let rest = r * side + up * -0.25 + f * 0.1
+            let rs = r * side
+            let shoulder = c + rs * (w + 0.008 * s) + up * (0.028 * s) + f * (0.01 * s)
+            // hanging at its sides, elbows a little bent, swinging as it walks
+            let swing = stride * sin(clock * 7.5 + (side > 0 ? 0 : .pi))
+            var ua = norm(rs * 0.3 + up * -1 + f * (0.08 + 0.4 * swing))
+            var fa = norm(rs * 0.05 + up * -0.6 + f * (0.75 + 0.35 * swing))
+            func pose(_ k: Float, _ a: V3, _ b: V3) {
+                guard k > 0.002 else { return }
+                ua = norm(lerp(ua, norm(a), k))
+                fa = norm(lerp(fa, norm(b), k))
+            }
+            // typing: elbows in, forearms out over the keys, tapping
             let tap = sin(time * 17 + (side > 0 ? 0 : .pi) + ph)
-            let typeDir = r * (side * 0.3) + up * (-0.55 + 0.3 * tap) + f * 1
-            let wave = sin(time * 9 + (side > 0 ? 0 : 1.3))
-            let upDir = r * (side * (0.55 + 0.25 * wave)) + up * 1
-            var dir = lerp(rest, typeDir, typing)
-            dir = norm(lerp(dir, upDir, cheering))
-            // talking: hands out in front, moving as it speaks
+            pose(typing, rs * 0.35 + up * -0.75 + f * 0.5, rs * -0.3 + up * (-0.3 + 0.3 * tap) + f * 1)
+            // carrying: both hands under what it holds
+            pose(carrying, rs * 0.2 + up * -0.7 + f * 0.5, rs * -0.45 + up * 0.05 + f * 1)
+            // talking with its hands
             let gest = sin(time * 4.3 + (side > 0 ? 0 : 2.1) + ph)
-            dir = norm(lerp(dir, r * (side * 0.6) + up * (0.15 + 0.45 * gest) + f * 0.8, talking))
-            // holding something out in front with both hands
-            dir = norm(lerp(dir, r * (side * 0.12) + up * -0.15 + f * 1, carrying))
-            // a high five: the near hand up and out towards the other
-            if side == fiveSide { dir = norm(lerp(dir, r * (side * 0.9) + up * 0.9 + f * 0.3, fiving)) }
-            // banging on the side of the monitor
+            pose(talking, rs * 0.45 + up * -0.6 + f * 0.35, rs * (0.2 * gest) + up * (0.15 + 0.5 * gest) + f * 0.9)
+            // hands in the air
+            let shake = sin(time * 9 + (side > 0 ? 0 : 1.3))
+            pose(cheering, rs * 0.55 + up * 1 + f * 0.1, rs * (0.25 + 0.35 * shake) + up * 1)
+            // a high five: the near arm up and out to the other
+            if side == fiveSide { pose(fiving, rs * 0.8 + up * 0.5 + f * 0.35, rs * 0.25 + up * 1 + f * 0.25) }
+            // holding the note up over its head
+            pose(reading, rs * 0.6 + up * 0.7 + f * 0.35, rs * -0.25 + up * 1 + f * 0.1)
+            // both arms out in front, pulling
+            pose(pulling, rs * -0.1 + up * 0.05 + f * 1, rs * -0.15 + up * 0.12 + f * 1)
+            // flailing in the kelp
+            let fl = sin(time * 10 + side * 1.7), fl2 = sin(time * 13 + side)
+            pose(flailing, rs * 1 + up * (0.2 + 0.8 * fl) + f * 0.2, rs * (0.3 + 0.5 * fl2) + up * (0.6 + 0.6 * fl) + f * 0.3)
+            // reaching up for the bubble
+            pose(reaching, rs * 0.35 + up * 1 + f * 0.35, rs * 0.1 + up * 1 + f * 0.45)
+            // patting a sprout into the sand
+            let pat = sin(time * 8 + (side > 0 ? 0 : .pi))
+            pose(planting, rs * 0.15 + up * -0.4 + f * 0.9, rs * -0.1 + up * (-1 + 0.25 * pat) + f * 0.3)
             if side > 0 {
+                // banging on the side of the monitor
                 let bang = max(0, sin(time * 11))
-                dir = norm(lerp(dir, r * 0.25 + up * (0.1 + 0.6 * bang) + f * 1, banging))
-            }
-            if side > 0 {
-                // the waving hand: up beside the head, swinging from side to side
+                pose(banging, r * 0.3 + up * -0.1 + f * 1, r * 0.15 + up * (-0.5 + 1.3 * bang) + f * 0.7)
+                // the wave: elbow out at its shoulder, the forearm up and swinging from side to side
                 let sway = sin(time * 8 + ph)
-                dir = norm(lerp(dir, r * (0.35 + 0.45 * sway) + up * 1 + f * 0.25, waving))
+                pose(waving, r * 1 + up * 0.25 + f * 0.15, r * (0.5 * sway) + up * 1 + f * 0.2)
+                // the metal detector held out low in front
+                pose(detecting, r * 0.35 + up * -0.6 + f * 0.6, r * 0.1 + up * -0.4 + f * 1)
+                // snipping
+                let snip = sin(time * 14)
+                pose(snipping, r * 0.2 + up * -0.55 + f * 0.75, r * (-0.3 + 0.25 * snip) + up * -0.8 + f * 0.6)
+            } else {
+                // the other hand holds the blade being cut
+                pose(snipping, rs * 0.2 + up * -0.6 + f * 0.7, rs * -0.25 + up * -0.9 + f * 0.5)
             }
-            let reach: Float = (0.085 + 0.015 * typing) * s
-            let hand = shoulder + dir * reach
-            beam(buf, cam, shoulder, hand, 0.048 * s, side: f, mat: Mat.bot, oid: oid + 6 + (side > 0 ? 0 : 1))
+            let upper: Float = 0.052 * s, fore: Float = 0.05 * s
+            let elbow = shoulder + ua * upper
+            let hand = elbow + fa * fore
+            let k: UInt16 = side > 0 ? 0 : 1
+            beam(buf, cam, shoulder, elbow, 0.044 * s, side: f, mat: Mat.bot, oid: oid + 6 + k)
+            // the elbow: a round knuckle where the two meet
+            box(buf, cam, elbow, r * (0.02 * s), up * (0.02 * s), f * (0.02 * s), mat: Mat.bot, oid: oid + 6 + k)
+            beam(buf, cam, elbow, hand, 0.032 * s, side: f, mat: Mat.bot, oid: oid + 12 + k)
             // a mitten of a hand at its end
-            box(buf, cam, hand + dir * (0.012 * s), r * (0.032 * s), up * (0.032 * s), f * (0.03 * s), mat: Mat.bot, oid: oid + 8 + (side > 0 ? 0 : 1))
+            box(buf, cam, hand + fa * (0.012 * s), r * (0.03 * s), up * (0.03 * s), f * (0.028 * s), mat: Mat.bot, oid: oid + 8 + k)
+            hands.append(hand + fa * (0.012 * s))
         }
+
+        // the metal detector: a stick from its hand to a flat disc swept over the sand
+        if detecting > 0.3 {
+            let ground = V3(pos.x, pos.y, pos.z)
+            let sweep = sin(clock * 2.4)
+            let plate = ground + fwd * (0.21 * s) + right * (0.09 * s * sweep) + V3(0, 0.012 * s, 0)
+            beam(buf, cam, hands[0], plate + V3(0, 0.006 * s, 0), 0.012 * s, side: f, mat: Mat.desk, oid: oid + 14)
+            box(buf, cam, plate, right * (0.032 * s), V3(0, 0.004 * s, 0), fwd * (0.026 * s), mat: Mat.desk, oid: oid + 15)
+        }
+        // the note, held up between both hands
+        if reading > 0.35 {
+            let mid = (hands[0] + hands[1]) * 0.5 + up * (0.03 * s)
+            box(buf, cam, mid, r * (0.07 * s), up * (0.045 * s), f * (0.004 * s), mat: Mat.bottle, oid: oid + 11)
+        }
+    }
+
+    /// the valve on top of its tank, where the big bubble comes out
+    var tankTop: V3 { V3(pos.x, bodyY + Bot.halfH * s + 0.07 * s, pos.z) - fwd * (Bot.halfD * s + 0.04 * s) }
+    /// the front of its mask
+    var nose: V3 { V3(pos.x, bodyY + 0.03 * s, pos.z) + fwd * (Bot.halfD * s + 0.012 * s) }
+
+    /// The big bubble popped on its nose: a start, a blink, and a burst of little bubbles.
+    func popped(rng: inout RNG) {
+        hopV = 0.3 * s
+        blink = 0.4
+        for _ in 0..<10 {
+            bubbles.append(Bubble(p: nose + V3(rng.range(-0.03, 0.03), rng.range(-0.01, 0.03), rng.range(-0.02, 0.02)),
+                                  v: rng.range(0.15, 0.4), ph: rng.range(0, TAU), size: rng.range(0.1, 0.6), delay: rng.range(0, 0.1)))
+        }
+        task = .cheer(rng.range(1.2, 1.8))
+    }
+
+    /// Where the note it holds up is now, for the words over it.
+    var noteAt: V3? {
+        guard reading > 0.6 else { return nil }
+        return V3(pos.x, bodyY + 0.22 * s, pos.z)
+    }
+
+    /// Where its headlamp is, and which way it shines.
+    var lampBeam: (V3, V3) {
+        let (r, up, f) = frame
+        _ = r
+        let at = V3(pos.x, bodyY, pos.z) + up * (Bot.halfH * s + 0.012 * s) + f * (Bot.halfD * s + 0.02 * s)
+        return (at, norm(f - up * (0.35 - 0.6 * look.y)))
     }
 
     /// The character of a cell of the front of the body: eyes behind a dive mask, or the body.
@@ -924,13 +1353,95 @@ final class Workshop: Habitat {
     /// the middle of the spark, where they look when it glows
     var sparkMiddle: V3 { sparkAt }
 
+    // the time of day: they keep the hours of whoever's Mac this is
+    enum DayPart { case morning, day, afternoon, evening, night }
+    private(set) var dayPart: DayPart = .day
+    /// for trying it out: the hour it is when the scene starts, instead of the clock's
+    var hourOverride: Float?
+    private var started = false
+    private var nextClock: Float = 0
+    /// 0 by day, 1 at night: how far the lights are down
+    private var dark: Float = 0
+    /// the one that stays up at night
+    private(set) var owl: Bot?
+    private let pileAt: V3
+
+    // the sea grass, and the bot that sees to it while the Mac runs on its battery
+    /// for trying it out: on battery or not, instead of asking the Mac
+    var batteryOverride: Bool?
+    private(set) var battery = false
+    private var nextPower: Float = 0
+    private(set) var gardener: Bot?
+    let gardenAt: V3
+    private struct Blade { var root: V3; var h: Float; var full: Float; var ph: Float; var lean: Float; var grow: Float }
+    private var blades: [Blade] = []
+    private struct Clip { var p: V3; var v: V3; var age: Float }
+    private var clips: [Clip] = []
+
+    // the big bubble one of them chases
+    final class BigBubble {
+        var p: V3
+        var age: Float = 0
+        let chaser: Bot
+        var heading: Float
+        var falling = false
+        let fallAt: Float
+        init(p: V3, chaser: Bot, heading: Float, fallAt: Float) { self.p = p; self.chaser = chaser; self.heading = heading; self.fallAt = fallAt }
+    }
+    private(set) var big: BigBubble?
+    var nextChase: Float = 40
+    /// a word that shows for a moment where something happened: beep, pop
+    private var words: [(p: V3, age: Float, text: String)] = []
+
+    // the clam with the pearl
+    final class Hunt {
+        let finder: Bot
+        var at = V3.zero
+        /// 0 searching, 1 coming up out of the sand, 2 open, 3 closing and going down again
+        var stage = 0
+        var t: Float = 0
+        var rise: Float = 0
+        var open: Float = 0
+        var pearl = true
+        init(finder: Bot) { self.finder = finder }
+    }
+    private(set) var hunt: Hunt?
+    /// where the clam is in the picture, for the ribs of its shell
+    private var clamMid = V3.zero
+    var nextClam: Float = 150
+
+    // the bottle with a message in it
+    final class Bottle {
+        var p: V3
+        var tilt: Float = 0
+        var landed = false
+        var open = false
+        var rising = false
+        let words: String
+        var wait: Float = 0
+        init(p: V3, words: String) { self.p = p; self.words = words }
+    }
+    private(set) var bottle: Bottle?
+    var nextBottle: Float = 240
+    static let notes = ["ship it", "drink water", "take a break", "you got this", "stretch!", "hi Dhruv :)", "go outside", "nice work", "sleep early"]
+
+    // kelp near one side, that a bot can get caught in
+    private let kelp: Kelp
+    let kelpAt: V3
+    private var kelpSpot: V3
+    var nextKelp: Float = 100
+
     /// how big the bots and their computers are next to the reef's crab
     static let unit: Float = 1.15
     static let botOid: UInt16 = 2000
-    static let botOids: UInt16 = 12
+    static let botOids: UInt16 = 16
     static let termOid: UInt16 = 1900
     static let sparkOid: UInt16 = 1800
     static let crateOid: UInt16 = 1850
+    static let clamOid: UInt16 = 1860
+    static let bubbleOid: UInt16 = 1865
+    static let bottleOid: UInt16 = 1870
+    static let pearlOid: UInt16 = 1875
 
     init(grid: Grid, seed: UInt64, rng: inout RNG) {
         self.grid = grid
@@ -982,6 +1493,32 @@ final class Workshop: Habitat {
             let x = sp.0 * visW * (cam.pos.z - z) / cam.pos.z
             let p = V3(x, seabed.height(x, z), z)
             terminals.append(Terminal(at: p, yaw: sp.2, oid: Workshop.termOid + UInt16(i * 3), seed: Int(seed % 1000) + i * 17))
+        }
+
+        // where they sleep at night, where the sea grass grows, and the kelp at one side
+        let vw = visW, cz = cam.pos.z, sb = seabed
+        func spot(_ xf: Float, _ z: Float) -> V3 {
+            let x = xf * vw * (cz - z) / cz
+            return V3(x, sb.height(x, z), z)
+        }
+        pileAt = landscape ? spot(0.1, 0.95) : spot(0.05, 0.9)
+        gardenAt = landscape ? spot(0.3, 1.25) : spot(0.22, 1.2)
+        kelp = Kelp(on: seabed)
+        let kelpSide: Float = rng.uni() < 0.5 ? -1 : 1
+        kelpAt = landscape ? spot(0.41 * kelpSide, 0.1) : spot(0.36 * kelpSide, 0.2)
+        kelpSpot = kelpAt + V3(-kelpSide * 0.24, 0, 0.12)
+        kelpSpot.y = sb.height(kelpSpot.x, kelpSpot.z)
+        for k in 0..<3 {
+            let a = Float(k) * 2.1 + rng.range(0, 0.5), r = rng.range(0.03, 0.09)
+            let x = kelpAt.x + r * cos(a), z = kelpAt.z + r * sin(a)
+            kelp.plant(at: x, z, top: topY + rng.range(0.3, 0.7), kind: [0, 2, 3][rng.int(3)], from: sb.height(x, z) + rng.range(0.12, 0.25), rng: &rng)
+        }
+        for _ in 0..<16 {
+            let a = rng.range(0, TAU), r = 0.2 * Workshop.unit * rng.uni().squareRoot()
+            let root = V3(gardenAt.x + r * cos(a), 0, gardenAt.z + 0.6 * r * sin(a))
+            let full = rng.range(0.1, 0.2) * Workshop.unit
+            blades.append(Blade(root: V3(root.x, sb.height(root.x, root.z), root.z), h: full * rng.range(0.6, 1), full: full,
+                                ph: rng.range(0, TAU), lean: rng.range(-0.25, 0.25), grow: 0.003))
         }
 
         // the bots, scattered over the sand clear of each other
@@ -1079,14 +1616,143 @@ final class Workshop: Habitat {
         return free.min { simd_length($0.pos - p) + rng.range(0, 1) < simd_length($1.pos - p) + rng.range(0, 1) }
     }
 
+    // MARK: the time of day
+
+    /// The hour now, 0...24.
+    private func hourNow(_ t: Float) -> Float {
+        if let h = hourOverride { return (h + t / 3600).truncatingRemainder(dividingBy: 24) }
+        let d = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        return Float(d.hour ?? 12) + Float(d.minute ?? 0) / 60
+    }
+
+    private static func part(_ h: Float) -> DayPart {
+        if h >= 22 || h < 6 { return .night }
+        if h < 10 { return .morning }
+        if h >= 12 && h < 18 { return .afternoon }
+        if h >= 18 { return .evening }
+        return .day
+    }
+
+    /// Night falls: one stays up with a headlamp, the rest go and sleep in a heap.
+    private func nightFalls(_ rng: inout RNG, atOnce: Bool) {
+        let up = bots.first { if case .type = $0.task { return true } else { return false } } ?? bots[rng.int(bots.count)]
+        owl = up
+        up.lamp = true
+        var k = 0
+        for b in bots where b !== up {
+            b.dropAll(place: self)
+            // a tight heap round one place, each turned its own way
+            let ring = max(bots.count - 2, 1)
+            let a = Float(k - 1) / Float(ring) * TAU + 0.4, r: Float = k == 0 ? 0 : 0.25 * Workshop.unit
+            let p = pileAt + V3(r * cos(a), 0, 0.7 * r * sin(a))
+            let at = V3(p.x, seabed.height(p.x, p.z), p.z)
+            if atOnce {
+                b.move(to: at, yaw: rng.range(-1.4, 1.4), ground: seabed)
+                b.task = .sleep(1e9)
+            } else {
+                b.task = .goSleep(at)
+            }
+            k += 1
+        }
+        if gardener !== up { gardener = nil }
+    }
+
+    /// Morning: the one that was up puts its lamp away; the others wake, one by one.
+    private func dayBreaks(_ rng: inout RNG) {
+        owl?.lamp = false
+        owl = nil
+        for b in bots {
+            switch b.task {
+            case .sleep, .goSleep: b.task = .sleep(rng.range(1, 25))
+            default: break
+            }
+        }
+    }
+
+    /// The first morning: nobody here yet, and they come in from the sides one after another.
+    private func arrive(_ rng: inout RNG) {
+        var wait: Float = rng.range(1, 3)
+        for b in bots {
+            let to = b.pos
+            let side: Float = to.x > 0 ? 1 : -1
+            let half = visW * 0.5 * (cam.pos.z - to.z) / cam.pos.z
+            let from = V3(side * (half + 0.45), 0, to.z)
+            b.move(to: V3(from.x, seabed.height(from.x, from.z), from.z), yaw: side > 0 ? -.pi / 2 : .pi / 2, ground: seabed)
+            b.task = .offstage(wait, to)
+            wait += rng.range(3, 8)
+        }
+    }
+
+    // MARK: the sea grass
+
+    /// A place at the edge of the patch, for the gardener to stand.
+    func gardenSpot(_ rng: inout RNG) -> V3 {
+        // round the side of the patch away from the eye, so it is seen working
+        let a = rng.range(-2.4, -0.7)
+        let r = 0.33 * Workshop.unit
+        let p = gardenAt + V3(r * cos(a), 0, 0.8 * r * sin(a))
+        return V3(p.x, seabed.height(p.x, p.z), p.z)
+    }
+
+    /// The gardener cuts the tallest blade in reach. False if none is worth cutting.
+    func snip(by b: Bot, rng: inout RNG) -> Bool {
+        var best = -1, tallest: Float = 0.07 * Workshop.unit
+        for (k, bl) in blades.enumerated() where simd_length(V3(bl.root.x - b.pos.x, 0, bl.root.z - b.pos.z)) < 0.42 * Workshop.unit && bl.h > tallest {
+            best = k
+            tallest = bl.h
+        }
+        guard best >= 0 else { return false }
+        let cut = blades[best].h * rng.range(0.45, 0.6)
+        // the clippings float away
+        for _ in 0..<3 {
+            let at = blades[best].root + V3(0, cut + rng.range(0, blades[best].h - cut), 0)
+            clips.append(Clip(p: at, v: V3(rng.range(-0.03, 0.03), rng.range(0.02, 0.05), rng.range(-0.02, 0.02)), age: 0))
+        }
+        blades[best].h = cut
+        return true
+    }
+
+    /// The gardener plants a sprout just in front of it.
+    func sow(by b: Bot, rng: inout RNG) -> Bool {
+        guard blades.count < 26 else { return false }
+        var at = b.pos + b.fwd * (0.16 * b.s) + b.right * rng.range(-0.06, 0.06)
+        // only in the patch
+        let d = V3(at.x - gardenAt.x, 0, at.z - gardenAt.z)
+        if simd_length(d) > 0.3 * Workshop.unit { at = gardenAt + d * (0.3 * Workshop.unit / simd_length(d)) }
+        at.y = seabed.height(at.x, at.z)
+        blades.append(Blade(root: at, h: 0.004, full: rng.range(0.08, 0.14) * Workshop.unit, ph: rng.range(0, TAU), lean: rng.range(-0.2, 0.2), grow: 0.02))
+        return true
+    }
+
+    // MARK: the clam, the bottle and the kelp
+
+    /// The detector beeps: there is a clam under the sand just in front of it.
+    func clamFound(by b: Bot, rng: inout RNG) {
+        guard let h = hunt, h.finder === b else { return }
+        var at = b.pos + b.fwd * (0.24 * b.s)
+        at.y = seabed.height(at.x, at.z)
+        h.at = at
+        h.stage = 1
+        h.t = 0
+        words.append((at + V3(0, 0.1 * Workshop.unit, 0), 0, "beep!"))
+    }
+
+    /// One is caught in the kelp: the nearest one or two with nothing to do come to pull it out.
+    func callRescue(_ b: Bot, rng: inout RNG) {
+        let free = bots.filter { $0 !== b && $0.idle && $0.load == nil && $0 !== owl }
+            .sorted { simd_length($0.pos - b.pos) < simd_length($1.pos - b.pos) }
+        for (k, o) in free.prefix(2).enumerated() { o.task = .rescue(b, k == 0 ? 1 : -1) }
+    }
+
     /// Bots do not walk through each other or through the desks.
     func keepClear(_ b: Bot) {
-        for o in bots where o !== b && !b.talks(to: o) {
+        if b.arriving { return }
+        for o in bots where o !== b && !b.talks(to: o) && !o.arriving {
             // one in front of another hides it, so depth counts for less than side to side
             let d = V3(b.pos.x - o.pos.x, 0, (b.pos.z - o.pos.z) * 0.45)
-            let dist = simd_length(d), room = 0.55 * (b.s + o.s) / 2
+            let dist = simd_length(d), room = 0.44 * (b.s + o.s) / 2
             if dist < room && dist > 1e-4 {
-                let push = d / dist * (room - dist) * 0.25
+                let push = d / dist * (room - dist) * 0.08
                 b.pos += V3(push.x, 0, push.z / 0.45 * 0.5)
             }
         }
@@ -1103,6 +1769,53 @@ final class Workshop: Habitat {
     }
 
     func step(dt: Float, t: Float, rng: inout RNG) {
+        // what time it is: at night one stays up and the rest sleep; in the morning they come in
+        if !started {
+            started = true
+            dayPart = Workshop.part(hourNow(t))
+            if dayPart == .night {
+                nightFalls(&rng, atOnce: true)
+                dark = 1
+            } else if dayPart == .morning {
+                arrive(&rng)
+            }
+        }
+        nextClock -= dt
+        if nextClock <= 0 {
+            nextClock = 10
+            let now = Workshop.part(hourNow(t))
+            if now != dayPart {
+                if now == .night { nightFalls(&rng, atOnce: false) } else if dayPart == .night { dayBreaks(&rng) }
+                dayPart = now
+            }
+        }
+        let night = dayPart == .night
+        dark += ((night ? 1 : 0) - dark) * min(1, dt * 0.2)
+        // on battery, one of them goes off to see to the sea grass
+        nextPower -= dt
+        if nextPower <= 0 {
+            nextPower = 30
+            battery = batteryOverride ?? PowerCheck.onBattery()
+            if !battery {
+                gardener = nil
+            } else if gardener == nil && !night {
+                let free = bots.filter { $0.idle && $0.load == nil }
+                if free.isEmpty {
+                    // all busy: ask again soon
+                    nextPower = 6
+                } else {
+                    let g = free.min { simd_length($0.pos - gardenAt) < simd_length($1.pos - gardenAt) }!
+                    gardener = g
+                    g.task = .goGarden(gardenSpot(&rng))
+                }
+            }
+        }
+        stepGarden(dt)
+        stepEvents(dt, night, &rng)
+        kelp.step(dt: dt, t: t, movers: bots.map { $0 as Mover })
+        for k in words.indices { words[k].age += dt }
+        words.removeAll { $0.age > 1.6 }
+
         // the spark turns very slowly and sways a little, on its own
         spin = t * 0.06
         sway = 0.22 * sin(t * 0.17)
@@ -1174,6 +1887,198 @@ final class Workshop: Habitat {
         }
     }
 
+    // MARK: what happens now and then
+
+    private func stepGarden(_ dt: Float) {
+        for k in blades.indices {
+            // they grow slowly; a sprout quickly, at first
+            let g = blades[k].h < blades[k].full * 0.5 ? max(blades[k].grow, 0.003) : 0.003
+            blades[k].h = min(blades[k].full, blades[k].h + g * dt)
+        }
+        for k in clips.indices {
+            clips[k].age += dt
+            clips[k].p += clips[k].v * dt
+            clips[k].v *= 1 - min(1, dt * 0.5)
+        }
+        clips.removeAll { $0.age > 4 }
+    }
+
+    private func stepEvents(_ dt: Float, _ night: Bool, _ rng: inout RNG) {
+        func free() -> [Bot] { bots.filter { $0.idle && $0.load == nil && $0.awe <= 0 && $0 !== gardener && $0 !== owl } }
+        // a tank burps out a big bubble, and its bot goes after it
+        if let bb = big {
+            stepBubble(bb, dt, &rng)
+        } else if !night {
+            nextChase -= dt
+            if nextChase <= 0 {
+                nextChase = rng.range(60, 120)
+                let f = free()
+                if !f.isEmpty {
+                    let b = f[rng.int(f.count)]
+                    big = BigBubble(p: b.tankTop, chaser: b, heading: b.yaw + .pi + rng.range(-1, 1), fallAt: rng.range(6, 9))
+                    b.task = .chase
+                }
+            }
+        }
+        // a metal detector, a clam, a pearl
+        if let h = hunt {
+            stepHunt(h, dt, &rng)
+        } else if !night {
+            nextClam -= dt
+            if nextClam <= 0 {
+                nextClam = rng.range(240, 420)
+                let f = free()
+                if !f.isEmpty {
+                    let b = f[rng.int(f.count)]
+                    hunt = Hunt(finder: b)
+                    b.task = .detect(somewhere(&rng, from: b), rng.range(7, 11))
+                }
+            }
+        }
+        // a bottle comes down with a note in it
+        if let bt = bottle {
+            stepBottle(bt, dt, &rng)
+        } else if !night {
+            nextBottle -= dt
+            if nextBottle <= 0 {
+                nextBottle = rng.range(360, 600)
+                var p = place(&rng)
+                p.z = min(p.z, zFront - 1.0)
+                p.y = topY + 0.25
+                bottle = Bottle(p: p, words: Workshop.notes[rng.int(Workshop.notes.count)])
+            }
+        }
+        // one wanders into the kelp and gets caught
+        let caught = bots.contains { b in
+            switch b.task { case .toKelp, .tangled, .rescue: return true; default: return false }
+        }
+        if !night && !caught {
+            nextKelp -= dt
+            if nextKelp <= 0 {
+                nextKelp = rng.range(180, 300)
+                if let b = free().min(by: { simd_length($0.pos - kelpSpot) < simd_length($1.pos - kelpSpot) }) {
+                    b.task = .toKelp(kelpSpot)
+                }
+            }
+        }
+    }
+
+    private func stepBubble(_ bb: BigBubble, _ dt: Float, _ rng: inout RNG) {
+        bb.age += dt
+        let b = bb.chaser
+        guard case .chase = b.task else { big = nil; return }
+        if bb.age < 1.2 {
+            // out of the valve and up over its head
+            bb.p.y += 0.17 * dt
+            bb.p.x += 0.04 * sin(bb.age * 5) * dt
+        } else if !bb.falling {
+            // drifting about, just too high to reach
+            bb.heading += 1.6 * sin(bb.age * 0.9 + 1.3 * sin(bb.age * 0.37)) * dt
+            let half = max(visW * 0.5 * (cam.pos.z - bb.p.z) / cam.pos.z - 0.45, 0.3)
+            if abs(bb.p.x) > half || bb.p.z < -0.4 || bb.p.z > zFront - 0.8 {
+                let back = atan2(-bb.p.x, 0.4 - bb.p.z)
+                bb.heading += clampf(wrapAngle(back - bb.heading), -2.5 * dt, 2.5 * dt)
+            }
+            bb.p += V3(sin(bb.heading), 0, cos(bb.heading)) * (0.085 * dt)
+            let hover = b.bodyY + 0.27 * b.s + 0.03 * sin(bb.age * 2.1)
+            bb.p.y += (hover - bb.p.y) * min(1, dt * 1.5)
+            let near = simd_length(V3(bb.p.x - b.pos.x, 0, bb.p.z - b.pos.z))
+            if (bb.age > bb.fallAt && near < 0.3 * b.s) || bb.age > bb.fallAt + 6 { bb.falling = true }
+        } else {
+            // it comes down, slowly, right onto its nose, and pops
+            let d = b.nose - bb.p
+            let dist = simd_length(d)
+            if dist < 0.015 {
+                words.append((b.nose + V3(0, 0.05, 0), 0, "pop!"))
+                b.popped(rng: &rng)
+                big = nil
+                return
+            }
+            bb.p += d / dist * min(dist, 0.16 * dt)
+        }
+    }
+
+    private func stepHunt(_ h: Hunt, _ dt: Float, _ rng: inout RNG) {
+        h.t += dt
+        switch h.stage {
+        case 0:
+            // still looking; it gives up if it was called away
+            if case .detect = h.finder.task {} else { hunt = nil }
+        case 1:
+            // the clam comes up out of the sand
+            h.rise = min(1, h.t / 1.6)
+            if rng.uni() < dt * 8 {
+                h.finder.bubbles.append(Bot.Bubble(p: h.at + V3(rng.range(-0.05, 0.05), 0.02, rng.range(-0.03, 0.03)),
+                                                   v: rng.range(0.15, 0.3), ph: rng.range(0, TAU), size: rng.range(0.1, 0.4), delay: 0))
+            }
+            if h.t >= 1.6 {
+                h.stage = 2
+                h.t = 0
+                // the others come to see, round the back of it so the eye can see too
+                let f = bots.filter { $0 !== h.finder && $0.idle && $0.load == nil && $0 !== owl && $0 !== gardener }
+                    .sorted { simd_length($0.pos - h.at) < simd_length($1.pos - h.at) }.prefix(4)
+                for (k, o) in f.enumerated() {
+                    let a = Float.pi + (Float(k) - Float(f.count - 1) / 2) * 0.8
+                    let r = 0.4 * Workshop.unit
+                    let p = h.at + V3(sin(a) * r, 0, cos(a) * r * 0.8)
+                    o.task = .gather(V3(p.x, seabed.height(p.x, p.z), p.z))
+                }
+            }
+        case 2:
+            // it opens: the pearl
+            h.open = min(1, h.t / 1.2)
+            if h.t > 7.5 {
+                h.stage = 3
+                h.t = 0
+                h.pearl = false
+                // the finder takes it to a desk, as a trophy
+                let b = h.finder
+                b.load = .pearl
+                let term = terminals.filter { !$0.trophy && $0.user == nil }.min { simd_length($0.pos - b.pos) < simd_length($1.pos - b.pos) }
+                    ?? terminals.min { simd_length($0.pos - b.pos) < simd_length($1.pos - b.pos) }!
+                if term.user == nil { term.user = b }
+                b.task = .deliver(term)
+            }
+        default:
+            // it shuts, and goes back under the sand
+            h.open = max(0, 1 - h.t / 1.2)
+            h.rise = h.t < 1.2 ? 1 : max(0, 1 - (h.t - 1.2) / 2)
+            if h.t > 3.4 { hunt = nil }
+        }
+    }
+
+    private func stepBottle(_ bt: Bottle, _ dt: Float, _ rng: inout RNG) {
+        let floor = seabed.height(bt.p.x, bt.p.z)
+        if bt.rising {
+            // empty, it floats up and away
+            bt.p.y += 0.2 * dt
+            bt.p.x += 0.03 * sin(bt.p.y * 4) * dt
+            bt.tilt += (0.3 * sin(bt.p.y * 3) - bt.tilt) * min(1, dt)
+            if bt.p.y > topY + 0.4 { bottle = nil }
+        } else if !bt.landed {
+            bt.p.y -= 0.15 * dt
+            bt.tilt = 0.45 * sin(bt.p.y * 5)
+            if bt.p.y <= floor + 0.025 {
+                bt.p.y = floor + 0.025
+                bt.landed = true
+                words.append((bt.p + V3(0, 0.08, 0), 0, "thud"))
+            }
+        } else {
+            // it tips over onto its side, and the nearest one comes to see
+            bt.tilt += (1.4 - bt.tilt) * min(1, dt * 3)
+            bt.wait += dt
+            let coming = bots.contains { b in
+                switch b.task { case .goBottle, .read: return true; default: return false }
+            }
+            if !coming && !bt.open {
+                let f = bots.filter { $0.idle && $0.load == nil && $0.awe <= 0 && $0 !== owl && $0 !== gardener }
+                if let b = f.min(by: { simd_length($0.pos - bt.p) < simd_length($1.pos - bt.p) }) { b.task = .goBottle }
+            }
+            // nobody came: it floats off again
+            if bt.wait > 50 && !coming { bt.rising = true }
+        }
+    }
+
     func current(_ t: Float) -> V3 { V3(0.008 + 0.005 * sin(t * 0.2), 0, 0) }
 
     func look(_ t: Float) {
@@ -1186,16 +2091,152 @@ final class Workshop: Habitat {
     func draw(_ buf: CellBuffer, t: Float, cast: (Camera) -> Void, silt: (Camera) -> Void) {
         drawSeabed(buf)
         drawSpark(buf, t)
+        kelp.draw(buf, cam, lamp: topY, time: t)
         for term in terminals { term.draw(buf, cam) }
+        drawGarden(buf, t)
+        if let h = hunt { drawClam(buf, h, t) }
+        if let bt = bottle { drawBottle(buf, bt) }
         for c in crates where !c.held {
             let f = V3(sin(c.yaw), 0, cos(c.yaw)), r = V3(cos(c.yaw), 0, -sin(c.yaw)), u = Workshop.unit
             box(buf, cam, c.pos + V3(0, 0.045 * u, 0), r * (0.06 * u), V3(0, 0.045 * u, 0), f * (0.04 * u), mat: Mat.crate, oid: Workshop.crateOid)
         }
         for b in bots { b.draw(buf, cam, time: t) }
+        drawTangles(buf, t)
         visitor?.draw(buf, cam, time: t)
         drawSnow(buf, t)
         drawBubbles(buf)
+        if let bb = big {
+            let r = 0.045 * Workshop.unit * min(1, 0.4 + bb.age)
+            disc(buf, cam, bb.p, radius: r, mat: Mat.bigBubble, oid: Workshop.bubbleOid)
+        }
         drawZeds(buf)
+        drawWords(buf)
+    }
+
+    /// Words in the water: centred on a point, in front of everything.
+    private func label(_ buf: CellBuffer, _ text: String, at p: V3, _ col: V3, pad: Bool) {
+        let s = cam.project(p)
+        if s.z < 0.6 { return }
+        let b = Array((pad ? " " + text + " " : text).utf8)
+        let x0 = s.x - Float(b.count) / 2
+        for (k, g) in b.enumerated() {
+            buf.plot(V3(x0 + Float(k) + 0.5, s.y, 0.05), g == 32 ? ch(" ") : g, col)
+        }
+    }
+
+    private func drawWords(_ buf: CellBuffer) {
+        for w in words {
+            let fade = 1 - smooth(1.0, 1.6, w.age)
+            label(buf, w.text, at: w.p + V3(0, 0.05 * w.age, 0), rgb(255, 240, 200) * fade, pad: false)
+        }
+        // the note held up: what it says, over its head
+        if let bt = bottle {
+            for b in bots { if let at = b.noteAt { label(buf, bt.words, at: at, rgb(255, 246, 225), pad: true) } }
+        }
+    }
+
+    private func drawGarden(_ buf: CellBuffer, _ t: Float) {
+        for bl in blades {
+            // a blade bends over a little more towards its tip, and sways
+            let bend = bl.lean + 0.22 * sin(t * 0.8 + bl.ph) + 0.08 * sin(t * 1.9 + bl.ph * 2)
+            let side = V3(1, 0, 0.35)
+            var last = cam.project(bl.root)
+            for k in 1...4 {
+                let u = Float(k) / 4
+                let p = bl.root + V3(0, bl.h * u, 0) + side * (bend * bl.h * u * u)
+                let q = cam.project(p)
+                buf.stroke(last, q, rgb(96, 178, 112) * (0.45 + 0.45 * u))
+                last = q
+            }
+        }
+        for c in clips {
+            let p = cam.project(c.p)
+            if p.z < 0.6 { continue }
+            buf.plot(p, c.age < 2 ? ch(",") : ch("."), rgb(110, 190, 120) * (0.8 * (1 - c.age / 4)))
+        }
+    }
+
+    /// A little clam: a shallow bowl below and a lid hinged at its back, that lifts.
+    private func drawClam(_ buf: CellBuffer, _ h: Hunt, _ t: Float) {
+        let u = Workshop.unit, R: Float = 0.1 * u, deep: Float = 0.03 * u
+        let X = V3(1, 0, 0), Y = V3(0, 1, 0), Z = V3(0, 0, 1)
+        let c = h.at + Y * (0.012 * u - (1 - h.rise) * 0.07 * u)
+        let hinge = c - Z * (R * 0.9)
+        clamMid = cam.project(c)
+        let lift = h.open * 1.05
+        func shellPoint(_ rho: Float, _ phi: Float, top: Bool) -> V3 {
+            var p = c + (X * cos(phi) * 1.1 + Z * sin(phi) * 0.9) * (R * rho)
+            let bowl = deep * (1 - rho * rho)
+            p = p + Y * (top ? bowl : -bowl)
+            guard top else { return p }
+            // the lid turns up about the hinge
+            let v = p - hinge
+            let y = v.y * cos(lift) + v.z * sin(lift), z = v.z * cos(lift) - v.y * sin(lift)
+            return hinge + V3(v.x, y, z)
+        }
+        let n = 18, m = 4
+        for top in [false, true] {
+            for i in 0..<n {
+                for j in 0..<m {
+                    let p0 = Float(i) / Float(n) * TAU, p1 = Float(i + 1) / Float(n) * TAU
+                    let r0 = Float(j) / Float(m), r1 = Float(j + 1) / Float(m)
+                    let a = shellPoint(r0, p0, top: top), b = shellPoint(r0, p1, top: top)
+                    let cc = shellPoint(r1, p1, top: top), d = shellPoint(r1, p0, top: top)
+                    var nrm = norm(simd_cross(cc - a, b - d))
+                    if simd_dot(nrm, cam.pos - a) < 0 { nrm = -nrm }
+                    // inside: the pale pink of the inside of a shell
+                    let inside: Float = (top ? simd_dot(nrm, shellPoint(0, 0, top: true) - hinge) < 0 : nrm.y > 0) ? 1 : 0
+                    let l = lit(nrm)
+                    func v(_ q: V3, _ ph: Float, _ rr: Float) -> Vtx { Vtx(s: cam.project(q), lum: l, p: V3(ph / TAU, rr, inside)) }
+                    buf.tri(v(a, p0, r0), v(b, p1, r0), v(cc, p1, r1), mat: Mat.clamShell, oid: Workshop.clamOid + (top ? 1 : 0))
+                    buf.tri(v(a, p0, r0), v(cc, p1, r1), v(d, p0, r1), mat: Mat.clamShell, oid: Workshop.clamOid + (top ? 1 : 0))
+                }
+            }
+        }
+        if h.pearl && h.open > 0.2 {
+            disc(buf, cam, c + Y * (0.028 * u), radius: 0.026 * u * min(1, h.open * 1.5), mat: Mat.pearl, oid: Workshop.pearlOid)
+        }
+    }
+
+    /// A green glass bottle with a cork, and a rolled note inside.
+    private func drawBottle(_ buf: CellBuffer, _ bt: Bottle) {
+        let u = Workshop.unit
+        let A = V3(sin(bt.tilt), cos(bt.tilt), 0), S = V3(cos(bt.tilt), -sin(bt.tilt), 0), Z = V3(0, 0, 1)
+        // it lies on its side on the sand: its middle raised by its own width
+        let base = bt.p + V3(0, 0.02 * u * min(bt.tilt, 1), 0) - A * (0.06 * u)
+        box(buf, cam, base + A * (0.05 * u), S * (0.024 * u), A * (0.05 * u), Z * (0.024 * u), mat: Mat.bottle, oid: Workshop.bottleOid)
+        beam(buf, cam, base + A * (0.1 * u), base + A * (0.14 * u), 0.022 * u, side: Z, mat: Mat.bottle, oid: Workshop.bottleOid + 1)
+        if !bt.open {
+            box(buf, cam, base + A * (0.148 * u), S * (0.01 * u), A * (0.01 * u), Z * (0.01 * u), mat: Mat.crate, oid: Workshop.bottleOid + 2)
+        }
+    }
+
+    /// Strands of kelp caught round a bot, from the nearest stem.
+    private func drawTangles(_ buf: CellBuffer, _ t: Float) {
+        for b in bots {
+            guard case .tangled = b.task,
+                  let stem = kelp.stems.min(by: { simd_length($0.root - b.pos) < simd_length($1.root - b.pos) }) else { continue }
+            let c = V3(b.pos.x, b.bodyY, b.pos.z)
+            let w = Bot.halfW * b.s, h = Bot.halfH * b.s, d = Bot.halfD * b.s
+            let r = b.right, f = b.fwd, up = V3(0, 1, 0)
+            let near = stem.pos.min { abs($0.y - b.bodyY) < abs($1.y - b.bodyY) } ?? stem.root
+            let green = rgb(120, 215, 90)
+            func line(_ a: V3, _ z: V3, wrap: Bool = false) {
+                buf.stroke(cam.project(a), cam.project(z), green * (wrap ? 1 : 0.8), glyph: wrap ? ch("~") : 0)
+            }
+            let wob = 0.01 * b.s * sin(t * 6)
+            // from the stem to its side, and across its front and over its top
+            let lt = c - r * w + up * (h * 0.6) + f * (d + 0.01 * b.s)
+            let rb = c + r * w - up * (h * 0.5) + f * (d + 0.01 * b.s)
+            let lb = c - r * w - up * (h * 0.3) + f * (d + 0.01 * b.s)
+            let rt = c + r * w + up * (h * 0.9) + f * (d * 0.2)
+            line(near, lt + up * wob)
+            line(lt + up * wob, rb, wrap: true)
+            line(near + up * (0.05 * b.s), lb)
+            line(lb, rt - up * wob, wrap: true)
+            line(rt - up * wob, c - r * (w * 0.7) + up * (h + 0.01 * b.s), wrap: true)
+            line(near - up * (0.04 * b.s), c - r * w - up * (h * 0.9) + f * d)
+        }
     }
 
     private func drawZeds(_ buf: CellBuffer) {
@@ -1472,6 +2513,84 @@ final class Workshop: Habitat {
             buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: true) : ch("U")
             buf.color[i] = rgb(235, 235, 240) * (0.45 + 0.55 * l)
             return true
+        case Mat.kelp:
+            (buf.glyph[i], buf.color[i]) = Kelp.cell(buf, c, r)
+            return true
+        case Mat.clamShell:
+            let p = buf.par[i], l = buf.lum[i]
+            let e = buf.rim(c, r)
+            let shell = rgb(206, 182, 204)
+            if e.edge {
+                buf.glyph[i] = rimGlyph(e.gx, e.gy, round: true)
+                buf.color[i] = shell * (0.5 + 0.5 * l)
+            } else if p.z > 0.5 {
+                // the inside, pale and pearly
+                buf.glyph[i] = l > 0.6 ? ch("o") : ch(":")
+                buf.color[i] = rgb(246, 208, 218) * (0.45 + 0.55 * l)
+            } else {
+                // ribs running out from the hinge
+                let rib = abs(p.x * 16 - (p.x * 16).rounded()) < 0.22
+                buf.glyph[i] = rib ? strokeGlyph(Float(c) + 0.5 - clamMid.x, Float(r) + 0.5 - clamMid.y) : (l > 0.55 ? ch("=") : ch("-"))
+                buf.color[i] = shell * (rib ? 0.35 + 0.45 * l : 0.45 + 0.55 * l)
+            }
+            return true
+        case Mat.bigBubble:
+            let p = buf.par[i]
+            let e = buf.rim(c, r)
+            if e.edge {
+                buf.glyph[i] = rimGlyph(e.gx, e.gy, round: true)
+                buf.color[i] = rgb(190, 228, 255)
+            } else if (p.x + 0.4) * (p.x + 0.4) + (p.y - 0.45) * (p.y - 0.45) < 0.09 {
+                // a bright spot where the light catches it
+                buf.glyph[i] = ch("'")
+                buf.color[i] = rgb(240, 250, 255)
+            } else {
+                // otherwise clear: the water behind shows through
+                (buf.glyph[i], buf.color[i]) = background(c, r, time)
+            }
+            return true
+        case Mat.pearl:
+            let p = buf.par[i]
+            let e = buf.rim(c, r)
+            let pearl = rgb(252, 238, 244)
+            if e.edge {
+                buf.glyph[i] = rimGlyph(e.gx, e.gy, round: true)
+                buf.color[i] = pearl * 0.85
+            } else {
+                let shine = (p.x + 0.35) * (p.x + 0.35) + (p.y - 0.35) * (p.y - 0.35) < 0.12
+                buf.glyph[i] = shine ? ch("*") : ch("@")
+                buf.color[i] = shine ? V3(1, 1, 1) : pearl * (0.85 + 0.15 * sin(time * 2))
+            }
+            return true
+        case Mat.bottle:
+            let p = buf.par[i], l = buf.lum[i]
+            let e = buf.rim(c, r)
+            if buf.oid[i] >= Workshop.botOid {
+                // the note, held up
+                let paper = rgb(240, 228, 200)
+                buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: false) : ch("~")
+                buf.color[i] = paper * (e.edge ? 0.8 : 0.6)
+                return true
+            }
+            let glass = rgb(100, 196, 140)
+            let face = Int(p.z.rounded())
+            let note = buf.oid[i] == Workshop.bottleOid && face >= 4 && abs(p.x) < 0.5 && abs(p.y) < 0.55 && !(bottle?.open ?? true)
+            if e.edge {
+                buf.glyph[i] = rimGlyph(e.gx, e.gy, round: true)
+                buf.color[i] = glass * (0.5 + 0.5 * l)
+            } else if note {
+                // the note rolled up inside
+                buf.glyph[i] = ch("~")
+                buf.color[i] = rgb(236, 222, 190) * 0.75
+            } else {
+                buf.glyph[i] = l > 0.7 ? ch("/") : ch(":")
+                buf.color[i] = glass * (0.35 + 0.5 * l)
+            }
+            return true
+        case Mat.lamp:
+            buf.glyph[i] = ch("@")
+            buf.color[i] = rgb(255, 244, 180)
+            return true
         case Mat.screen:
             let id = buf.oid[i]
             let k = Int((id - Workshop.termOid) / 3)
@@ -1485,8 +2604,65 @@ final class Workshop: Habitat {
 
     /// The screens light the water just in front of them a little.
     func finish(_ buf: CellBuffer, backdrop: inout [V3], t: Float) {
+        let cols = grid.cols, rows = grid.rows
         for i in 0..<buf.count where buf.mat[i] == Mat.screen {
-            backdrop[i] += V3(0.02, 0.06, 0.06)
+            backdrop[i] += V3(0.02, 0.06, 0.06) * (1 + dark)
+        }
+        // the pearl glows softly round itself
+        for i in 0..<buf.count where buf.mat[i] == Mat.pearl {
+            let c = i % cols, r = i / cols
+            for dy in -1...1 {
+                for dx in -3...3 {
+                    let x = c + dx, y = r + dy
+                    guard x >= 0, y >= 0, x < cols, y < rows else { continue }
+                    let k = 1 / (1 + Float(dx * dx) * 0.35 + Float(dy * dy) * 1.4)
+                    backdrop[y * cols + x] += V3(0.03, 0.026, 0.03) * k
+                }
+            }
+        }
+        guard dark > 0.01 else { return }
+        // at night everything is dimmer but the screens, and the beam of the headlamp
+        for i in 0..<buf.count {
+            let m = buf.mat[i]
+            if m == Mat.screen || m == Mat.lamp || m == Mat.pearl { continue }
+            // the spark keeps a little more of its light
+            buf.color[i] *= 1 - (m == Mat.spark ? 0.45 : 0.68) * dark
+        }
+        guard let o = owl, o.lamp else { return }
+        let (from, dir) = o.lampBeam
+        let a = cam.project(from), b = cam.project(from + dir * (0.5 * o.s))
+        guard a.z > 0.6, b.z > 0.6 else { return }
+        // in cells, with a cell twice as tall as it is wide
+        let vx = b.x - a.x, vy = (b.y - a.y) * 2
+        let len2 = max(vx * vx + vy * vy, 1e-3)
+        let warm = rgb(255, 226, 150)
+        let x0 = max(Int(min(a.x, b.x)) - 8, 0), x1 = min(Int(max(a.x, b.x)) + 8, cols - 1)
+        let y0 = max(Int(min(a.y, b.y)) - 4, 0), y1 = min(Int(max(a.y, b.y)) + 4, rows - 1)
+        guard x0 <= x1, y0 <= y1 else { return }
+        for y in y0...y1 {
+            for x in x0...x1 {
+                let wx = Float(x) + 0.5 - a.x, wy = (Float(y) + 0.5 - a.y) * 2
+                let along = wx * vx + wy * vy
+                if along <= 0 { continue }
+                let tt = min(along / len2, 1)
+                let px = wx - vx * tt, py = wy - vy * tt
+                let dist = (px * px + py * py).squareRoot()
+                let width = 0.8 + tt * 6
+                if dist >= width { continue }
+                let k = (1 - dist / width) * (1 - 0.55 * tt) * dark
+                let i = y * cols + x
+                buf.color[i] = buf.color[i] * (1 + 2.6 * k)
+                backdrop[i] += warm * (0.14 * k)
+                // specks drifting in the light
+                if buf.glyph[i] == 0 && hash01(x * 3 + Int(t * 2), y * 5) < 0.3 * k {
+                    buf.glyph[i] = ch(".")
+                    buf.color[i] = warm * (0.6 * k)
+                }
+            }
         }
     }
+}
+
+extension Bot: Mover {
+    func pushOut(_ p: V3, margin: Float) -> V3? { nil }
 }
