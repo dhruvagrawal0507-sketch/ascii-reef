@@ -38,7 +38,7 @@ class Scene:
         self.cam = Camera(pos=(0.0, 1.0, 15.5), target=(0.0, 2.3, 0.0), hfov_deg=50, W=W, H=H)
         self.car = Car()
         self.smoke = Smoke(seed=seed)
-        self.center = np.array([0.6, 0.0, 0.2], np.float32)
+        self.center = np.array([0.0, 0.0, 0.0], np.float32)
         self.marks = np.zeros((MARK_N, MARK_N), np.float32)
         self.ms = march_scale
         self.noise = detail_noise()
@@ -47,7 +47,7 @@ class Scene:
         self.background = background      # draws the stadium and the fireworks, if given
         self.exposure = 0.75
         # how much smoke comes off the tyres each second at the mean rate of spin
-        self.smoke_rate = 0.75
+        self.smoke_rate = 1.1
         self.car.routine(0.0, self.center, loop=loop)
 
     # ------------------------------------------------------------------ motion
@@ -98,8 +98,18 @@ class Scene:
         M = np.concatenate([bM, wM])
         f, l = car.fwd(), car.left()
         up = np.array([0, 1, 0], np.float32)
-        P = car.center + L[:, :1] * f + L[:, 1:2] * up + L[:, 2:3] * l
-        Nw = N[:, :1] * f + N[:, 1:2] * up + N[:, 2:3] * l
+        # the body (not the wheels) rolls toward the outside of the turn
+        r = getattr(car, "roll", 0.0)
+        cr, sr = np.float32(np.cos(r)), np.float32(np.sin(r))
+        nb = len(bV)
+        Lr, Nr = L.copy(), N.copy()
+        y0 = np.float32(0.3)
+        Lr[:nb, 1] = (L[:nb, 1] - y0) * cr - L[:nb, 2] * sr + y0
+        Lr[:nb, 2] = (L[:nb, 1] - y0) * sr + L[:nb, 2] * cr
+        Nr[:nb, 1] = N[:nb, 1] * cr - N[:nb, 2] * sr
+        Nr[:nb, 2] = N[:nb, 1] * sr + N[:nb, 2] * cr
+        P = car.center + Lr[:, :1] * f + Lr[:, 1:2] * up + Lr[:, 2:3] * l
+        Nw = Nr[:, :1] * f + Nr[:, 1:2] * up + Nr[:, 2:3] * l
         return L, P.astype(np.float32), Nw.astype(np.float32), F, M
 
     def surfaces(self, dirs):
@@ -323,11 +333,11 @@ class Scene:
         Lb = np.zeros((Hl, Wl, 3), np.float32)
         Tf = np.zeros((Hl, Wl), np.float32)
         Tb = np.zeros((Hl, Wl), np.float32)
-        sc = 64 / 3.0
+        sc = 64 / 5.0
         noff = np.array([-0.5 * self.t * sc * smoke.wind[0], -0.35 * self.t * sc, -0.5 * self.t * sc * smoke.wind[1]],
                         np.float32)
         march(cam.pos, self.dirs_lo, lt_surf, tsplit, s.rho, light, s.o[0], s.o[1], s.o[2], s.h, s.sigma,
-              s.h * 0.7, int(self.t * 60), Lf, Tf, Lb, Tb, self.noise, sc, noff, 0.75)
+              s.h * 0.7, int(self.t * 60), Lf, Tf, Lb, Tb, self.noise, sc, noff, 0.55)
         lo = np.concatenate([Lf, Tf[..., None], Lb, Tb[..., None]], -1)
         hi = np.empty((H, W, 8), np.float32)
         upsample(lo, lt_surf, t_surf_m.astype(np.float32), hi, 6.0)

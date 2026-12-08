@@ -75,6 +75,7 @@ class Car:
         self.pivot_vel = np.zeros(3, np.float32)
         self.box_half = np.array([2.9, 0.55, 1.0], np.float32)
         self.steer = 0.0
+        self.roll = 0.0
         self.wheel_spin = 0.0
         self.spin_front = self.spin_rear = self.rate_front = self.rate_rear = 0.0
 
@@ -106,33 +107,71 @@ class Car:
         self.steer = -0.45 * direction   # counter-steer
         self.wheel_spin += 60.0 / 30.0
 
-    def routine(self, t, center, loop=36.0, turns=8, cycles=4, swing=0.6, ellipse=(1.4, 0.6), phase=0.0):
-        """Doughnuts that are not all the same: the spin speeds up and slows
-        down `cycles` times a loop, and the point it turns about runs round an
-        ellipse once a turn, so the track it leaves is an oval rather than a
-        circle. Everything repeats exactly after `loop` seconds."""
-        wm = 2 * math.pi * turns / loop               # mean rate of turn
-        wa = swing * wm                                # how far it swings either way
-        Tc = loop / cycles
-        k = 2 * math.pi / Tc
-        self.omega = wm + wa * math.sin(k * t + phase)
-        self.heading = wm * t - wa / k * (math.cos(k * t + phase) - math.cos(phase))
+    def routine(self, t, center, loop=36.0, turns=8, cycles=3, swing=0.45, ellipse=(1.4, 0.9), phase=0.0):
+        """Doughnuts the way a real car does them.
+
+        The middle of the front axle runs round a small ellipse and the front
+        tyres roll along it, pointing the way they move. The body is yawed
+        inward from that path by `delta`, so the rear axle swings round a much
+        bigger oval, sliding sideways: that is the drift. The front wheels are
+        on opposite lock (steer = -delta). Speed rises and falls `cycles` times
+        a loop. Everything repeats exactly after `loop` seconds."""
         a, b = ellipse
-        psi = self.heading
-        self.pivot = np.asarray(center, np.float32) + np.array([a * math.cos(psi), 0, b * math.sin(psi)], np.float32)
-        self.pivot_vel = np.array([-a * math.sin(psi) * self.omega, 0, b * math.cos(psi) * self.omega], np.float32)
-        q = np.array([WHEELBASE / 2 - 0.2, 0, 0.9], np.float32)   # pivot in the car's frame
-        self.center = self.pivot - (self.fwd() * q[0] + self.left() * q[2])
-        # harder spin, more opposite lock
-        fast = (self.omega - (wm - wa)) / max(2 * wa, 1e-6)
-        self.steer = -(0.22 + 0.3 * fast)
-        self.spin_rate = self.omega / wm
-        # wheel turn, whole-loop periodic (the rims have five spokes, so a fifth of a turn repeats)
-        self.spin_front = -1.5 * self.heading
-        self.rate_front = 1.5 * self.omega
+        C = np.asarray(center, np.float32)
+        wm = 2 * math.pi * turns / loop
+        wa = swing * wm
+        k = 2 * math.pi * cycles / loop
+
+        def phi_of(tt):
+            return wm * tt - wa / k * (math.cos(k * tt + phase) - math.cos(phase))
+
+        def fast_of(tt):
+            return 0.5 + 0.5 * math.sin(k * tt + phase)
+
+        def heading_of(tt):
+            ph = phi_of(tt)
+            base = ph + math.pi / 2
+            th = math.atan2(b * math.cos(ph), -a * math.sin(ph))
+            d = (th - base + math.pi) % (2 * math.pi) - math.pi
+            fs = fast_of(tt)
+            delta = 0.42 + 0.16 * fs
+            return base + d + delta, delta
+
+        ph = phi_of(t)
+        dph = wm + wa * math.sin(k * t + phase)
+        self.heading, delta = heading_of(t)
+        e = 1e-3
+        self.omega = (heading_of(t + e)[0] - heading_of(t - e)[0]) / (2 * e)
+        F = C + np.array([a * math.cos(ph), 0, -b * math.sin(ph)], np.float32)
+        self.pivot = F
+        self.pivot_vel = np.array([-a * math.sin(ph) * dph, 0, -b * math.cos(ph) * dph], np.float32)
+        self.center = F - self.fwd() * (WHEELBASE / 2)
+        self.steer = -delta
+        fs = fast_of(t)
+        self.spin_rate = dph / wm
+        # body roll toward the outside of the turn, more when it spins faster
+        self.roll = 0.012 + 0.018 * fs
+        # front tyres roll along the path; the total over a loop is rounded to
+        # a whole fifth of a turn so the five-spoke rims repeat exactly
+        if not hasattr(self, "_arc") or self._arc[0] != (a, b):
+            n = 4096
+            u = np.linspace(0, 2 * math.pi, n + 1)
+            sp = np.sqrt((a * np.sin(u)) ** 2 + (b * np.cos(u)) ** 2)
+            S = np.concatenate([[0], np.cumsum(0.5 * (sp[1:] + sp[:-1]) * (u[1] - u[0]))])
+            self._arc = ((a, b), u, S)
+        _, u, S = self._arc
+        P = S[-1]
+        lap = math.floor(ph / (2 * math.pi))
+        s = lap * P + float(np.interp(ph - lap * 2 * math.pi, u, S))
+        ang_total = turns * P / R_WHEEL
+        step = 2 * math.pi / 5
+        c = max(round(ang_total / step), 1) * step / ang_total
+        self.spin_front = -s / R_WHEEL * c
+        self.rate_front = math.sqrt((a * math.sin(ph)) ** 2 + (b * math.cos(ph)) ** 2) * dph / R_WHEEL * c
+        # rear tyres spin flat out (a whole number of turns per loop)
         self.rate_rear = 2 * math.pi * 400 / loop
         self.spin_rear = -self.rate_rear * t
-        return self.omega / wm
+        return 0.45 + 1.1 * fs
 
     def rear_contacts(self):
         return self.to_world(np.array([[-WHEELBASE / 2 - 0.15, 0.08, TRACK / 2], [-WHEELBASE / 2 - 0.15, 0.08, -TRACK / 2]], np.float32))

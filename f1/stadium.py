@@ -62,6 +62,15 @@ def draw_trails(buf, P, I, C, rad):
                        C[s, 2] * inten, rad)
 
 
+@njit(fastmath=True)
+def draw_points(buf, P, C, rad):
+    """Single round sparks: P (k, 2) screen points, C (k, 3) colour times brightness."""
+    for s in range(P.shape[0]):
+        if C[s, 0] + C[s, 1] + C[s, 2] <= 0.003:
+            continue
+        _splat(buf, P[s, 0], P[s, 1], C[s, 0], C[s, 1], C[s, 2], rad)
+
+
 # ---------------------------------------------------------------- the fireworks
 
 class Fireworks:
@@ -80,7 +89,7 @@ class Fireworks:
                     t0=t + j * rng.uniform(0.15, 0.5),
                     c=np.array([rng.uniform(-70, 70), rng.uniform(55, 95), rng.uniform(-200, -140)], np.float32),
                     R=rng.uniform(36, 56),
-                    n=int(rng.integers(140, 220)),
+                    n=int(rng.integers(260, 380)),
                     col=col,
                     seed=int(rng.integers(1 << 30)),
                 ))
@@ -167,34 +176,52 @@ class Fireworks:
                 I = np.array([[1.0, 0.7, 0.45, 0.25, 0.1]], np.float32) * 2.0
                 draw_trails(buf, P, I, GOLD[None].astype(np.float32), 1.0 * scale)
                 continue
-            # each spark's trail: its position now and a short while back
-            back = np.array([0.0, 0.05, 0.11, 0.18, 0.26, 0.36], np.float32)
-            taus = tau - back
-            pos = self.positions(b, taus[None, :].repeat(b["n"], 0))      # n x m x 3
-            P = proj(pos.reshape(-1, 3)).reshape(b["n"], len(back), 2)
+            # each star: a short bright head, and behind it a wake of glitter,
+            # tiny points it shed along its path that twinkle on and off and
+            # die away. That reads as grain rather than long streaks.
+            n = b["n"]
             life = b["life"][:, None]
+            hot = math.exp(-tau / 0.25)
+            C0 = (b["col"] * (1 - hot) + np.array([1, 0.9, 0.8], np.float32) * hot).astype(np.float32)
+            back = np.array([0.0, 0.025, 0.05], np.float32)
+            taus = tau - back
+            pos = self.positions(b, taus[None, :].repeat(n, 0))
+            P = proj(pos.reshape(-1, 3)).reshape(n, len(back), 2)
             age = taus[None, :]
             on = (age > 0) & (age < life)
             fade = np.clip(1 - (age / life) ** 3, 0, 1)
-            # crackle: some sparks flicker hard as they burn out
             fl = 0.5 + 0.5 * np.sin(age * 37 + b["phase"][:, None])
             late = np.clip((age / life - 0.6) / 0.4, 0, 1)
             fade = np.where(b["crackle"][:, None], fade * (1 - late + late * (fl > 0.6)), fade)
-            trail = np.exp(-back / 0.14)[None, :]
-            I = (on * fade * trail * 5.0).astype(np.float32)
-            # white-hot right after the burst
-            hot = math.exp(-tau / 0.25)
-            C = (b["col"] * (1 - hot) + np.array([1, 0.9, 0.8], np.float32) * hot)[None].repeat(b["n"], 0)
-            draw_trails(buf, P, I, C.astype(np.float32), 1.1 * scale)
+            I = (on * fade * np.exp(-back / 0.04)[None, :] * 4.0).astype(np.float32)
+            draw_trails(buf, P, I, C0[None].repeat(n, 0), 0.9 * scale)
+            # glitter: shed every 1/30 s, falls a little, lives ~0.6 s
+            m = 22
+            gb = (np.arange(1, m + 1, dtype=np.float32) * (1 / 30.0))
+            rel = tau - gb                                   # when each bit was shed
+            gpos = self.positions(b, np.maximum(rel, 0)[None, :].repeat(n, 0))   # n x m x 3
+            gpos[..., 1] -= 0.5 * 4.0 * gb[None, :] ** 2     # slow fall after shedding
+            alive = (rel[None, :] > 0.04) & (rel[None, :] < life)
+            sid = np.arange(n, dtype=np.int64)[:, None] * 7919 + np.round(rel * 30).astype(np.int64)[None, :] * 104729
+            frame = int(math.floor(t * 30.0))
+            hsh = ((sid + frame * 2654435761) * 2246822519) & 0xFFFFFF
+            tw = (hsh / float(0xFFFFFF))
+            twinkle = np.where(tw > 0.55, (tw - 0.55) / 0.45, 0.0) ** 0.7
+            gfade = np.exp(-gb / 0.32)[None, :] * np.clip(1 - (rel[None, :] / life) ** 2, 0, 1)
+            gi = (alive * twinkle * gfade * 3.4).astype(np.float32)
+            gc = (gi[..., None] * C0[None, None, :]).reshape(-1, 3).astype(np.float32)
+            gp = proj(gpos.reshape(-1, 3)).astype(np.float32)
+            draw_points(buf, gp, gc, 0.75 * scale)
             # the glow of the burst on the sky (smoke and haze up there lit by it)
             c = proj(b["c"][None])[0]
             Rs = b["R"] * f / float((b["c"] - cam.pos) @ cam.fwd)
-            x0, x1 = int(max(c[0] - 2.5 * Rs, 0)), int(min(c[0] + 2.5 * Rs, W))
-            y0, y1 = int(max(c[1] - 2.5 * Rs, 0)), int(min(c[1] + 2.5 * Rs, H))
+            x0, x1 = int(max(c[0] - 3.5 * Rs, 0)), int(min(c[0] + 3.5 * Rs, W))
+            y0, y1 = int(max(c[1] - 3.5 * Rs, 0)), int(min(c[1] + 3.5 * Rs, H))
             if x1 > x0 and y1 > y0:
                 yy, xx = np.mgrid[y0:y1, x0:x1]
                 d2 = ((xx - c[0]) ** 2 + (yy - c[1]) ** 2) / (1.2 * Rs) ** 2
-                haze[y0:y1, x0:x1] += (np.exp(-d2) * 0.12 * self.flash(b, tau))[..., None] * b["col"]
+                hz = np.maximum(np.exp(-d2) - math.exp(-(3.5 / 1.2) ** 2), 0)
+                haze[y0:y1, x0:x1] += (hz * 0.09 * self.flash(b, tau))[..., None] * b["col"]
         bloom = blur(buf, max(int(6 * scale), 2))
         return buf + bloom * 0.8 + haze
 

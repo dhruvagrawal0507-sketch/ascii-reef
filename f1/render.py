@@ -60,8 +60,9 @@ def detail_noise(n=64, seed=7):
         f = np.real(np.fft.ifftn(spec))
         out += amp * (f / f.std()).astype(np.float32)
     out /= out.std()
-    # billows: the noise folded so it makes rounded lumps and sharper gaps
-    out = 1.0 - np.abs(out) * 0.9
+    # billows: |noise| makes rounded lumps with sharp creases between them
+    # (1 - |noise| would make thin ridges instead, which reads as stringy)
+    out = 0.25 + np.abs(out)
     out = np.clip(out, 0.0, None)
     return (out / out.mean()).astype(np.float32)
 

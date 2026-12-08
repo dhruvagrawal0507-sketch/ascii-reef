@@ -262,6 +262,55 @@ def revolve(profile, n=48):
     return np.array(V), np.array(F)
 
 
+def chaikin(P, k=3):
+    """Corner cutting on an open polyline (ends kept): same count in, same count out."""
+    P = np.asarray(P, np.float64)
+    for _ in range(k):
+        Q = [P[0]]
+        for a, b in zip(P[:-1], P[1:]):
+            Q += [0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b]
+        Q.append(P[-1])
+        P = np.array(Q)
+    return P
+
+
+def body_section(ys, ws, yp, wp, yu, wf, yb=0.075):
+    """Right half (z >= 0) of the car's cross-section behind the cockpit, top
+    centre round to bottom centre: the spine, the sidepod's flat top deck and
+    rounded outer edge, then the undercut sweeping in to the floor."""
+    c = [(0.0, ys), (0.6 * ws, ys), (ws, ys - 0.05), (ws + 0.3 * (wp - ws), yp + 0.02),
+         (wp - 0.05, yp), (wp, yp - 0.06), (wp, max(yu, yb + 0.01) + 0.4 * max(yp - 0.06 - yu, 0) * 0.3),
+         (wp - 0.02, yu), (wf + 0.25 * (wp - wf), yb + 0.35 * (yu - yb)), (wf, yb), (0.0, yb)]
+    return chaikin(c, 3)
+
+
+def loft_profiles(xs, halves):
+    """Closed, mirrored tube through right-half profiles at stations xs."""
+    rings = []
+    for x, h in zip(xs, halves):
+        full = np.concatenate([h, (h * np.array([-1, 1]))[::-1][1:-1]])   # right half then left half
+        rings.append(np.stack([np.full(len(full), x), full[:, 1], full[:, 0]], 1))
+    n = len(rings[0])
+    V = list(np.concatenate(rings))
+    F = []
+    for i in range(len(rings) - 1):
+        for j in range(n):
+            a, b = i * n + j, i * n + (j + 1) % n
+            F += [(a, b, b + n), (a, b + n, a + n)]
+    caps = []
+    for i in (0, len(rings) - 1):
+        base = len(V)
+        ringv = rings[i]
+        V += list(ringv)
+        V.append(ringv.mean(0))
+        ci = len(V) - 1
+        for j in range(n):
+            f = (base + j, ci, base + (j + 1) % n)
+            F.append(f if i == 0 else f[::-1])
+        caps.append((base, ci))
+    return np.array(V), np.array(F)
+
+
 def mirror_z(V, F):
     V2 = V * np.array([1, 1, -1])
     return V2, F[:, ::-1]
@@ -315,18 +364,28 @@ def build():
     fin = [(-0.35, 0.93), (-0.9, 0.86), (-1.75, 0.60), (-1.75, 0.52), (-1.0, 0.70), (-0.35, 0.88)]
     m.add(*extrude(fin, -0.008, 0.008), NAVY, smooth=False)
 
-    # sidepods: inlet up front, sweeping down toward the rear
-    keys = [  # x, y bottom, y top, half width, z centre
-        (1.02, 0.22, 0.60, 0.17, 0.58),
-        (0.80, 0.14, 0.62, 0.22, 0.56),
-        (0.20, 0.12, 0.56, 0.24, 0.52),
-        (-0.50, 0.12, 0.44, 0.21, 0.44),
-        (-1.10, 0.12, 0.32, 0.15, 0.36),
-        (-1.60, 0.12, 0.22, 0.08, 0.26),
+    # sidepods and the body behind the cockpit as ONE surface: a wide inlet up
+    # front, a flat deck that ramps down toward the rear, a deep undercut
+    # beneath, and the coke-bottle taper into the gearbox
+    st = [  # x, spine top, spine half width, pod top, pod half width, pod lower edge, floor half width
+        (1.06, 0.62, 0.30, 0.60, 0.66, 0.42, 0.36),
+        (0.98, 0.63, 0.30, 0.62, 0.72, 0.40, 0.35),
+        (0.80, 0.64, 0.30, 0.62, 0.76, 0.37, 0.34),
+        (0.35, 0.64, 0.30, 0.60, 0.77, 0.31, 0.32),
+        (-0.20, 0.62, 0.28, 0.54, 0.72, 0.24, 0.30),
+        (-0.75, 0.56, 0.26, 0.45, 0.60, 0.17, 0.28),
+        (-1.25, 0.47, 0.22, 0.36, 0.44, 0.13, 0.25),
+        (-1.70, 0.38, 0.16, 0.29, 0.27, 0.11, 0.18),
+        (-2.05, 0.33, 0.09, 0.29, 0.11, 0.13, 0.09),
     ]
-    V, F = loft(smooth_sections(keys, 22), n=32, e=3.2)
-    xs = V[F].mean(1)[:, 0]
-    both((V, F), np.where(xs > 0.99, INLET, PAINT))
+    st = smooth_sections(st, 26)
+    xs = [r[0] for r in st]
+    halves = [body_section(*r[1:]) for r in st]
+    V, F = loft_profiles(xs, halves)
+    c = V[F].mean(1)
+    # the front face is the radiator inlet, dark where it is not covered by the monocoque
+    inlet = (c[:, 0] > 1.04) & (np.abs(c[:, 2]) > 0.30) & (c[:, 1] > 0.38)
+    m.add(V, F, np.where(inlet, INLET, PAINT))
 
     # floor, with its edge, and the diffuser
     floor = [(1.45, 0.30), (1.10, 0.62), (0.80, 0.80), (-1.30, 0.80), (-1.45, 0.62), (-2.05, 0.55),
@@ -387,11 +446,11 @@ def build():
 
     # mirrors on stalks
     for s in (1, -1):
-        m.add(*tube([(0.62, 0.58, 0.36 * s), (0.66, 0.66, 0.48 * s)], 0.012, n=6), CARBON)
-        V, F = loft([(0.70, 0.64, 0.71, 0.07, 0.50 * s), (0.62, 0.64, 0.71, 0.07, 0.50 * s)], n=16, e=3)
+        m.add(*tube([(0.66, 0.60, 0.33 * s), (0.68, 0.74, 0.47 * s)], 0.012, n=6), CARBON)
+        V, F = loft([(0.72, 0.73, 0.80, 0.07, 0.50 * s), (0.64, 0.73, 0.80, 0.07, 0.50 * s)], n=16, e=3)
         m.add(V, F, NAVY)
         # the mirror glass on its back face
-        m.add(*box((0.615, 0.675, 0.50 * s), (0.004, 0.028, 0.06)), METAL, smooth=False)
+        m.add(*box((0.635, 0.765, 0.50 * s), (0.004, 0.028, 0.06)), METAL, smooth=False)
 
     # suspension: wishbones, push/pull rods, track rods, from the chassis to each upright
     for s in (1, -1):
@@ -531,7 +590,9 @@ def livery(q):
     top = np.interp(x, [-1.9, -1.2, -0.5, 0.0], [0.42, 0.63, 0.82, 0.92])
     cover = (z > 0.07) & (z < 0.30) & (y > 0.40)
     red |= cover & (x < -0.48) & (x > -1.85) & (y < top) & (y > top - 0.20)
-    yel |= cover & (x <= -0.20) & (x >= -0.48) & (y > 0.64) & (y < 0.88)
+    # a slanted yellow band ahead of the red sweep
+    sl = x + 0.55 * (y - 0.70)
+    yel |= cover & (sl <= -0.30) & (sl >= -0.42) & (y > 0.58) & (y < 0.92)
     # sidepods: a red wedge low down, a thin yellow line above it
     pod = z > 0.30
     rt = np.interp(x, [-1.5, -0.4, 0.5, 1.0], [0.19, 0.29, 0.37, 0.41])

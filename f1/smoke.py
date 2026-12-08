@@ -38,11 +38,11 @@ class Smoke:
         self.beta = 0.04
         self.wind = (0.5, -1.0)  # m/s, x and z
         self.swirl = swirl_field()
-        self.swirl_amp = 1.6      # m/s^2 of stirring
+        self.swirl_amp = 1.1      # m/s^2 of stirring
         self.time = 0.0
         self.relax_tau = 5.0
         self.cool_tau = 3.0
-        self.fade_tau = 5.5
+        self.fade_tau = 7.0
         self.jacobi_iters = 40
 
     # ---- particles -------------------------------------------------------
@@ -83,10 +83,10 @@ class Smoke:
         confine(u, v, w, self.wx, self.wy, self.wz, self.mag, self.vort, h, dt, self.rho, 0.3)
         # eddies 1.5 m or so across, drifting up and downwind
         n = self.swirl.shape[0]
-        cs = h / (6.0 / n)
+        cs = h / (9.0 / n)
         tt = self.time
-        turbulence(u, v, w, self.swirl, cs, -self.wind[0] * tt / 6.0 * n, -0.5 * tt / 6.0 * n,
-                   -self.wind[1] * tt / 6.0 * n, self.swirl_amp, dt)
+        turbulence(u, v, w, self.swirl, cs, -self.wind[0] * tt / 9.0 * n, -0.5 * tt / 9.0 * n,
+                   -self.wind[1] * tt / 9.0 * n, self.swirl_amp, dt)
         self.time += dt
         relax = 1 - math.exp(-dt / self.relax_tau)
         forces(u, v, w, self.rho, self.temp, dt, self.alpha, self.beta, self.wind[0], self.wind[1], relax,
