@@ -310,12 +310,17 @@ class Background:
         on = (p[..., 2] <= self.STAND_Z0) & (p[..., 2] >= self.STAND_Z1) & (np.abs(p[..., 0] + 10) < 75)
         row = ((p[..., 1] - self.STAND_Y0) / 0.42)
         ri = np.floor(row).astype(np.int64)
-        seat = 0.006 + 0.004 * (np.mod(ri, 2))
-        # people: a dark speckle with now and then a lit face or shirt
+        seat = 0.035 + 0.015 * (np.mod(ri, 2))
+        # people, floodlit: shirts and flags in many colours (lots of navy and red)
         cx = np.floor(p[..., 0] / 0.5).astype(np.int64)
         hsh = (((cx * 374761393 + ri * 668265263) & 0xFFFFFF) / float(1 << 24))
-        crowd = 0.003 + 0.010 * hsh ** 3
-        c = np.stack([seat + crowd, seat + crowd * 0.9, seat * 1.6 + crowd], -1)
+        h2 = (((cx * 2246822519 + ri * 3266489917) & 0xFFFFFF) / float(1 << 24))
+        pal = np.array([[0.9, 0.9, 0.85], [0.75, 0.08, 0.06], [0.10, 0.14, 0.45], [0.95, 0.65, 0.10],
+                        [0.15, 0.15, 0.17], [0.55, 0.40, 0.30], [0.10, 0.14, 0.45], [0.75, 0.08, 0.06]], np.float32)
+        hue = pal[np.minimum((h2 * len(pal)).astype(np.int64), len(pal) - 1)]
+        hue = 0.55 * hue + 0.45 * hue.mean(-1, keepdims=True)   # less candy-coloured at a distance
+        crowd = (0.05 + 0.13 * hsh)[..., None] * hue
+        c = seat[..., None] * np.array([1.0, 1.0, 1.15], np.float32) + crowd
         # lights in the crowd (phones, flags): small, bright, twinkling, a whole number of times a loop
         cell = np.floor(p[..., 0] / 1.1).astype(np.int64) * 7919 + ri * 104729
         hl = (((cell * 2654435761) & 0xFFFFFF) / float(1 << 24))

@@ -162,14 +162,15 @@ class Scene:
             p = cam.pos + dirs * np.minimum(t_ground, 1e4)[..., None]
             x, z = p[..., 0], p[..., 2]
             n = 0.6 * value_noise(x * 7, z * 7, 1) + 0.4 * value_noise(x * 37, z * 37, 2)
-            alb = 0.055 * (0.6 + 0.8 * n)
+            alb = 0.075 * (0.6 + 0.8 * n)
             line = (np.abs(z - 4.6) < 0.09) | (np.abs(z + 4.8) < 0.09) | ((np.abs(z + 0.6) < 0.06) & (np.mod(x, 4.0) < 2.2))
             line |= (np.abs(x + 7.0) < 0.07) & (z > -4.8) & (z < 4.6)
             alb = np.where(line, 0.55, alb).astype(np.float32)
             mi = np.clip(((x + MARK_EXT) / (2 * MARK_EXT) * MARK_N).astype(np.int64), 0, MARK_N - 1)
             mj = np.clip(((z + MARK_EXT) / (2 * MARK_EXT) * MARK_N).astype(np.int64), 0, MARK_N - 1)
             inside = (np.abs(x) < MARK_EXT) & (np.abs(z) < MARK_EXT)
-            pool = np.exp(-((x * x + (z + 2) ** 2) / (22.0 ** 2))).astype(np.float32)
+            # floodlit: bright over the whole track, falling off slowly toward the edges
+            pool = (0.35 + 0.65 * np.exp(-((x * x + (z + 2) ** 2) / (30.0 ** 2)))).astype(np.float32)
             fog = np.exp(-np.maximum(t_ground - 18, 0) / 25.0)[..., None].astype(np.float32)
             self._gcache = (key, x.astype(np.float32), z.astype(np.float32), alb, mi, mj, inside, pool, fog)
         _, x, z, alb, mi, mj, inside, pool, fog = self._gcache
@@ -188,7 +189,7 @@ class Scene:
         for wx, wz, _ in cm.WHEELS:
             under = np.maximum(under, ss(0.42 - np.sqrt((lx - wx) ** 2 + (lz - wz) ** 2), 0.2))
         sh = sh * (1 - 0.8 * under)
-        irr = (np.array(KEY, np.float32) * 0.45 * (pool * sh)[..., None]
+        irr = (np.array(KEY, np.float32) * 1.15 * (pool * sh)[..., None]
                + np.array(AMB, np.float32) * (1 - 0.6 * under)[..., None] + self.back_light() * 0.15)
         tl = car.tail_light()
         d2 = (x - tl[0]) ** 2 + (z - tl[2]) ** 2 + tl[1] ** 2
