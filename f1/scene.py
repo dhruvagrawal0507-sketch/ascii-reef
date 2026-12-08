@@ -162,7 +162,7 @@ class Scene:
             p = cam.pos + dirs * np.minimum(t_ground, 1e4)[..., None]
             x, z = p[..., 0], p[..., 2]
             n = 0.6 * value_noise(x * 7, z * 7, 1) + 0.4 * value_noise(x * 37, z * 37, 2)
-            alb = 0.075 * (0.6 + 0.8 * n)
+            alb = 0.17 * (0.6 + 0.8 * n)
             line = (np.abs(z - 4.6) < 0.09) | (np.abs(z + 4.8) < 0.09) | ((np.abs(z + 0.6) < 0.06) & (np.mod(x, 4.0) < 2.2))
             line |= (np.abs(x + 7.0) < 0.07) & (z > -4.8) & (z < 4.6)
             alb = np.where(line, 0.55, alb).astype(np.float32)
@@ -170,7 +170,7 @@ class Scene:
             mj = np.clip(((z + MARK_EXT) / (2 * MARK_EXT) * MARK_N).astype(np.int64), 0, MARK_N - 1)
             inside = (np.abs(x) < MARK_EXT) & (np.abs(z) < MARK_EXT)
             # floodlit: bright over the whole track, falling off slowly toward the edges
-            pool = (0.35 + 0.65 * np.exp(-((x * x + (z + 2) ** 2) / (30.0 ** 2)))).astype(np.float32)
+            pool = (0.6 + 0.4 * np.exp(-((x * x + (z + 2) ** 2) / (30.0 ** 2)))).astype(np.float32)
             fog = np.exp(-np.maximum(t_ground - 18, 0) / 25.0)[..., None].astype(np.float32)
             self._gcache = (key, x.astype(np.float32), z.astype(np.float32), alb, mi, mj, inside, pool, fog)
         _, x, z, alb, mi, mj, inside, pool, fog = self._gcache
