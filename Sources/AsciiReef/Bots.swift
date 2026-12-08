@@ -402,8 +402,7 @@ final class Bot {
         }
         if r < 0.72 { return .wander(place.somewhere(&rng, from: self)) }
         if r < 0.85 { return .look(rng.range(2, 5)) }
-        if r < 0.9 { return .cheer(rng.range(1.5, 2.4)) }
-        if r < 0.96 { return .wave(rng.range(2.5, 4)) }
+        if r < 0.93 { return .cheer(rng.range(1.5, 2.4)) }
         return .turn(wrapAngle(yaw + (rng.uni() < 0.5 ? 1 : -1) * rng.range(1.6, 3.1)))
     }
 
@@ -609,7 +608,7 @@ final class Workshop: Habitat {
     private var spin: Float = 0
     private var sway: Float = 0
     private var bobY: Float = 0
-    private var nextWave: Float = 8
+    private var nextWave: Float = 600
 
     /// how big the bots and their computers are next to the reef's crab
     static let unit: Float = 1.15
@@ -761,7 +760,8 @@ final class Workshop: Habitat {
         bobY = 0.025 * sin(t * 0.29)
         nextWave -= dt
         if nextWave <= 0 {
-            nextWave = rng.range(15, 35)
+            // once every ten minutes, by one bot
+            nextWave = 600
             let free = bots.filter {
                 switch $0.task { case .type, .goType, .wave: return false; default: return true }
             }
