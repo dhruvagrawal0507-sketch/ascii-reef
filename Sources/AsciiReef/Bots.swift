@@ -12,6 +12,8 @@ extension Mat {
     static let gear: UInt8 = 17    // a bot's air tank
     static let desk: UInt8 = 18    // a computer's desk, monitor and keyboard
     static let screen: UInt8 = 19  // the glass of a monitor
+    static let crate: UInt8 = 20   // a cardboard box a bot carries about
+    static let mug: UInt8 = 21     // a coffee mug
 }
 
 /// Claude orange, and the colours of what goes with it.
@@ -108,6 +110,15 @@ final class Terminal {
     /// characters typed on the line now being written
     var typed: Float = 0
     let seed: Int
+    /// seconds left of DONE on the screen
+    var win: Float = 0
+    /// the computer has gone wrong; the bot it belongs to bangs it until someone helps
+    var broken = false
+    /// how long the helper still has to work at it
+    var mending: Float = 2.5
+    var helper: Bot?
+    /// a coffee mug left on the desk
+    var mug = false
 
     static let width: Float = 0.22 * Workshop.unit
     static let height: Float = 0.12 * Workshop.unit
@@ -126,8 +137,17 @@ final class Terminal {
     var spot: V3 { pos + out * (0.25 * Workshop.unit) }
     var face: Float { wrapAngle(yaw + .pi) }
 
+    /// where a second bot stands to help, beside the first
+    var helpSpot: V3 { spot + side * (0.3 * Workshop.unit) }
+
     func step(_ dt: Float) {
-        guard let u = user, u.typing > 0.5 else { return }
+        win = max(0, win - dt)
+        clock += dt
+        if broken, let h = helper, case .help = h.task {
+            mending -= dt
+            if mending <= 0 { broken = false }
+        }
+        guard let u = user, u.typing > 0.5, !broken else { return }
         typed += dt * 9 * u.typing
         if typed > 15 + Float(Int(scroll) % 4) * 3 {
             typed = 0
@@ -156,6 +176,9 @@ final class Terminal {
         // the keyboard in front of it
         let kc = pos + up * (h + 0.005 * u) + out * (d / 2 - 0.035 * u)
         box(buf, cam, kc, side * (0.075 * u), up * (0.005 * u), out * (0.022 * u), mat: Mat.desk, oid: oid + 2)
+        if mug {
+            drawMug(buf, cam, at: pos + up * h + side * (w / 2 - 0.03 * u) + out * (d / 2 - 0.04 * u), side: side, out: out, size: u, oid: oid + 2)
+        }
     }
 
     /// The text on the screen at (u, v) of its glass.
@@ -164,8 +187,22 @@ final class Terminal {
         if abs(u) > 0.9 || abs(v) > 0.84 { return (ch("|"), deskTint * 0.3) }
         let lines: Float = 6
         let row = (1 - (v + 0.84) / 1.68) * lines
-        let line = Int(row + scroll)
         let col = Int((u + 0.9) / 1.8 * 18)
+        if broken {
+            // red, flashing, and nothing in it makes sense
+            let on = Int(clock * 3) % 2 == 0
+            let red = rgb(255, 70, 60)
+            if Int(row) == 2 { return Terminal.banner("!! ERROR !!", col, on ? red : red * 0.5) }
+            return hash01(col + Int(clock * 7), Int(row) + seed) < 0.22 ? (ch("!"), red * 0.6) : (0, .zero)
+        }
+        if win > 0 {
+            let on = Int(win * 4) % 2 == 0
+            let green = rgb(110, 255, 150)
+            if Int(row) == 2 { return Terminal.banner("DONE  OK", col, on ? green : green * 0.55) }
+            if Int(row) == 3 { return Terminal.banner("tests pass", col, green * 0.6) }
+            return (0, .zero)
+        }
+        let line = Int(row + scroll)
         let last = Int(scroll) + Int(lines) - 1
         let length = line == last ? Int(typed) : 4 + Int(hash01(line, seed) * 12)
         let lit = V3(0.55, 0.85, 0.80)
@@ -178,6 +215,32 @@ final class Terminal {
         if hash01(col, line * 7 + seed) < 0.16 { return (0, .zero) }
         return (g, lit * (0.6 + 0.4 * hash01(line, col)))
     }
+
+    /// A word in the middle of a line of the screen.
+    static func banner(_ text: String, _ col: Int, _ tint: V3) -> (UInt8, V3) {
+        let b = Array(text.utf8)
+        let k = col - (18 - b.count) / 2
+        guard k >= 0 && k < b.count && b[k] != 32 else { return (0, .zero) }
+        return (b[k], tint)
+    }
+
+    var clock: Float = 0
+}
+
+/// A coffee mug: a short box with a handle.
+private func drawMug(_ buf: CellBuffer, _ cam: Camera, at p: V3, side: V3, out: V3, size u: Float, oid: UInt16) {
+    let up = V3(0, 1, 0)
+    box(buf, cam, p + up * (0.018 * u), side * (0.014 * u), up * (0.018 * u), out * (0.014 * u), mat: Mat.mug, oid: oid)
+    box(buf, cam, p + up * (0.02 * u) + side * (0.02 * u), side * (0.005 * u), up * (0.009 * u), out * (0.004 * u), mat: Mat.mug, oid: oid)
+}
+
+/// A cardboard box lying on the sand, or carried.
+final class Crate {
+    var pos: V3
+    var yaw: Float
+    var held = false
+    var claimed = false
+    init(pos: V3, yaw: Float) { self.pos = pos; self.yaw = yaw }
 }
 
 // MARK: - a bot
@@ -193,6 +256,41 @@ final class Bot {
         case rest(Float)
         /// turn to face whoever looks at the screen and wave at them
         case wave(Float)
+        /// go up to another bot to talk; the other waits for it
+        case meet(Bot)
+        case await(Bot, Float)
+        /// talking face to face; the one that came over leads, and starts the high five
+        case chat(Bot, Float, Bool)
+        /// sat down, eyes shut, z's floating up
+        case sleep(Float)
+        /// its computer went wrong: it bangs on the side of the monitor
+        case fix(Terminal)
+        case goHelp(Terminal)
+        case help(Terminal)
+        /// turned towards something that caught its eye
+        case notice(V3, Float)
+        /// watching the fish go by
+        case follow(Float)
+        /// on its way to a box, to carry it somewhere else
+        case fetch(Crate)
+    }
+
+    enum Load { case crate(Crate), mug }
+
+    /// on its way to talk to this one, or talking to it: they may stand close
+    func talks(to o: Bot) -> Bool {
+        switch task {
+        case .meet(let x), .await(let x, _), .chat(let x, _, _): return x === o
+        default: return false
+        }
+    }
+
+    /// free to be called away to something else
+    var idle: Bool {
+        switch task {
+        case .look, .rest, .wander, .turn, .cheer: return true
+        default: return false
+        }
     }
 
     private struct Foot {
@@ -206,6 +304,7 @@ final class Bot {
     }
 
     struct Bubble { var p: V3; var v: Float; var ph: Float; var size: Float; var delay: Float }
+    struct Zed { var p: V3; var age: Float }
 
     var pos: V3
     var yaw: Float
@@ -213,6 +312,10 @@ final class Bot {
     let oid: UInt16
     var task: Task
     var bubbles: [Bubble] = []
+    var zeds: [Zed] = []
+    var load: Load?
+    /// seconds left of standing still and gazing up at the spark
+    var awe: Float = 0
 
     /// where its eyes look: -1...1 across and up
     var look = SIMD2<Float>(0, 0)
@@ -226,6 +329,16 @@ final class Bot {
     var cheering: Float = 0
     /// 0...1: one hand up, waving at the screen
     var waving: Float = 0
+    /// 0...1: arms moving as it talks; nodding; one hand out for a high five; banging the monitor; sat down; carrying
+    private var talking: Float = 0
+    private var nodding: Float = 0
+    private var fiving: Float = 0
+    private var fiveSide: Float = 1
+    private var banging: Float = 0
+    private var sit: Float = 0
+    private var carrying: Float = 0
+    private var asleep = false
+    private var nextZed: Float = 0
     private var hop: Float = 0
     private var hopV: Float = 0
     private var tilt: Float = 0
@@ -275,15 +388,43 @@ final class Bot {
         var speed: Float = 0
         var turnTo: Float? = nil
         var wantType: Float = 0, wantCheer: Float = 0, wantWave: Float = 0
+        var wantTalk: Float = 0, wantNod: Float = 0, wantFive: Float = 0, wantBang: Float = 0, wantSit: Float = 0
+        asleep = false
 
+        if awe > 0 {
+            // the spark has lit up: everyone stops where they are and looks up at it
+            awe -= dt
+            let head = V3(pos.x, bodyY, pos.z)
+            let to = place.sparkMiddle - head
+            lookTo = SIMD2(clampf(simd_dot(to, right) * 0.8, -1, 1), 1)
+            if case .sleep = task { asleep = true; wantSit = 1 }
+        } else {
         switch task {
         case .wander(let target):
             (speed, turnTo) = head(to: target, dt: dt)
-            if speed < 0 { task = .look(rng.range(2, 4)); speed = 0 }
+            if speed < 0 {
+                speed = 0
+                task = .look(rng.range(2, 4))
+                switch load {
+                case .crate(let c):
+                    // set the box down in front of it
+                    c.pos = pos + fwd * (0.2 * s)
+                    c.pos.y = place.seabed.height(c.pos.x, c.pos.z)
+                    c.yaw = yaw
+                    c.held = false
+                    c.claimed = false
+                    load = nil
+                case .mug:
+                    // the coffee is finished
+                    load = nil
+                case nil: break
+                }
+            }
         case .goType(let term):
             (speed, turnTo) = head(to: term.spot, dt: dt)
             if speed < 0 {
                 speed = 0
+                if case .mug = load { term.mug = true; load = nil }
                 task = .type(term, rng.range(9, 20))
             }
         case .type(let term, var left):
@@ -294,9 +435,24 @@ final class Bot {
             let pause = sin(clock * 0.45 + ph) > 0.8
             wantType = facing && !pause ? 1 : 0
             if pause { glance(rng: &rng, up: true) } else { lookTo = SIMD2(0, -0.35) }
-            if left <= 0 {
+            if facing && rng.uni() < dt / 70 {
+                // something went wrong
+                term.broken = true
+                term.mending = rng.range(2.5, 3.5)
+                task = .fix(term)
+                place.callHelp(term, rng: &rng)
+            } else if left <= 0 {
                 term.user = nil
-                task = rng.uni() < 0.45 ? .cheer(rng.range(1.6, 2.6)) : .look(rng.range(2, 4))
+                if rng.uni() < 0.5 {
+                    // it worked: DONE on the screen, a cheer, and the others nearby look over
+                    term.win = 3
+                    task = .cheer(rng.range(2, 2.8))
+                    place.showOff(term, by: self, rng: &rng)
+                } else {
+                    task = .look(rng.range(2, 4))
+                }
+                // sometimes it takes its mug with it
+                if term.mug && rng.uni() < 0.4 { term.mug = false; load = .mug }
             } else {
                 task = .type(term, left)
             }
@@ -330,7 +486,108 @@ final class Bot {
             left -= dt
             lookTo = SIMD2(0.4 * sin(clock * 0.3 + ph), 0)
             task = left <= 0 ? pick(&rng, place) : .rest(left)
+        case .meet(let other):
+            // it gives up if the other has gone off to do something else
+            guard case .await(let me, _) = other.task, me === self else { task = .look(rng.range(1, 2)); break }
+            var away = V3(pos.x - other.pos.x, 0, pos.z - other.pos.z)
+            away = norm(away, V3(1, 0, 0))
+            (speed, turnTo) = head(to: other.pos + away * (0.42 * s), dt: dt)
+            if speed < 0 || simd_length(V3(pos.x - other.pos.x, 0, pos.z - other.pos.z)) < 0.46 * s {
+                speed = 0
+                let talk = rng.range(4.5, 7)
+                task = .chat(other, talk, true)
+                other.task = .chat(self, talk, false)
+            }
+        case .await(let other, var left):
+            left -= dt
+            turnTo = atan2(other.pos.x - pos.x, other.pos.z - pos.z)
+            lookTo = SIMD2(0, 0.1)
+            task = left <= 0 ? .look(rng.range(1, 2)) : .await(other, left)
+        case .chat(let other, var left, let lead):
+            left -= dt
+            let d = V3(other.pos.x - pos.x, 0, other.pos.z - pos.z)
+            turnTo = atan2(d.x, d.z)
+            lookTo = SIMD2(0, 0.05)
+            // they take turns: one talks with its hands while the other nods
+            let mine = (sin(clock * 0.9 + (lead ? 0 : .pi)) > 0)
+            if left > 1.1 {
+                if mine { wantTalk = 1 } else { wantNod = 1 }
+            } else {
+                // and to finish, a high five with the hands nearest each other
+                fiveSide = simd_dot(d, right) >= 0 ? 1 : -1
+                wantFive = 1
+                if lead && left > 0.45 && left - dt <= 0.45 {
+                    let mid = (V3(pos.x, bodyY, pos.z) + V3(other.pos.x, other.bodyY, other.pos.z)) * 0.5 + V3(0, 0.16 * s, 0)
+                    for _ in 0..<12 {
+                        bubbles.append(Bubble(p: mid + V3(rng.range(-0.04, 0.04), rng.range(-0.02, 0.03), rng.range(-0.03, 0.03)),
+                                              v: rng.range(0.2, 0.45), ph: rng.range(0, TAU), size: rng.range(0.1, 0.7), delay: rng.range(0, 0.15)))
+                    }
+                }
+            }
+            task = left <= 0 ? .cheer(rng.range(0.8, 1.3)) : .chat(other, left, lead)
+        case .sleep(var left):
+            left -= dt
+            wantSit = 1
+            asleep = true
+            lookTo = SIMD2(0, -0.4)
+            nextZed -= dt
+            if nextZed <= 0 {
+                nextZed = rng.range(1.1, 1.7)
+                zeds.append(Zed(p: V3(pos.x, bodyY + Bot.halfH * s, pos.z) + fwd * (Bot.halfD * s) + right * (0.06 * s), age: 0))
+            }
+            // it wakes with a start and looks about
+            if left <= 0 { task = .look(rng.range(2, 3)); hopV = 0.3 * s } else { task = .sleep(left) }
+        case .fix(let term):
+            turnTo = term.face
+            lookTo = SIMD2(0.3 * sin(clock * 2), 0.1)
+            wantBang = term.broken ? 1 : 0
+            if !term.broken {
+                term.user = nil
+                term.win = 1.5
+                task = .cheer(rng.range(1.4, 2))
+            }
+        case .goHelp(let term):
+            (speed, turnTo) = head(to: term.helpSpot, dt: dt)
+            if !term.broken { term.helper = nil; task = .look(rng.range(1, 2)); break }
+            if speed < 0 { speed = 0; task = .help(term) }
+        case .help(let term):
+            let d = term.pos - pos
+            turnTo = atan2(d.x, d.z)
+            wantType = 1
+            lookTo = SIMD2(-0.3, 0.1)
+            if !term.broken {
+                term.helper = nil
+                task = .cheer(rng.range(1.4, 2))
+            }
+        case .notice(let at, var left):
+            left -= dt
+            let d = at - V3(pos.x, bodyY, pos.z)
+            turnTo = atan2(d.x, d.z)
+            lookTo = SIMD2(0, clampf(d.y * 2, -0.5, 0.8))
+            task = left <= 0 ? .look(rng.range(1, 2)) : .notice(at, left)
+        case .follow(var left):
+            left -= dt
+            if let fish = place.visitor {
+                let d = fish.pos - V3(pos.x, bodyY, pos.z)
+                turnTo = atan2(d.x, d.z)
+                lookTo = SIMD2(clampf(simd_dot(d, right) * 1.5, -1, 1), clampf(d.y * 1.6, -0.5, 1))
+            } else {
+                left = 0
+            }
+            task = left <= 0 ? .look(rng.range(1, 2)) : .follow(left)
+        case .fetch(let crate):
+            // it walks up to the box, bends to it and picks it up
+            (speed, turnTo) = head(to: crate.pos - norm(crate.pos - pos, V3(0, 0, 1)) * (0.2 * s), dt: dt)
+            if speed < 0 {
+                speed = 0
+                crate.held = true
+                load = .crate(crate)
+                task = .wander(place.somewhere(&rng, from: self))
+            }
         }
+        }
+        // with its arms full it walks, but does not type or throw its hands up
+        if load != nil { wantCheer = 0; wantType = 0 }
 
         // turning: on the spot it goes slower and the legs walk it round
         if let to = turnTo {
@@ -346,6 +603,12 @@ final class Bot {
         typing += (wantType - typing) * min(1, dt * 5)
         cheering += (wantCheer - cheering) * min(1, dt * 6)
         waving += (wantWave - waving) * min(1, dt * 5)
+        talking += (wantTalk - talking) * min(1, dt * 4)
+        nodding += (wantNod - nodding) * min(1, dt * 4)
+        fiving += (wantFive - fiving) * min(1, dt * 7)
+        banging += (wantBang - banging) * min(1, dt * 6)
+        sit += (wantSit - sit) * min(1, dt * 1.5)
+        carrying += ((load != nil ? 1 : 0) - carrying) * min(1, dt * 5)
 
         // a hop when cheering: a little jump and down again
         if hopV != 0 || hop > 0 {
@@ -363,12 +626,16 @@ final class Bot {
         }
         blink = max(0, blink - dt)
         // it leans back to look up
-        tilt += (0.22 * max(look.y, 0) - 0.08 * max(-look.y, 0) - tilt) * min(1, dt * 4)
+        var lean = 0.22 * max(look.y, 0) - 0.08 * max(-look.y, 0)
+        // nodding along while the other talks; drooping forward asleep
+        lean -= nodding * 0.09 * (0.5 + 0.5 * sin(clock * 5))
+        if asleep { lean = -0.12 + 0.03 * sin(clock * 1.3) }
+        tilt += (lean - tilt) * min(1, dt * 4)
 
         stepFeet(dt: dt, ground: place.seabed)
         let groundY = feet.reduce(Float(0)) { $0 + ($1.stepping ? $1.from.y : $1.at.y) } / 4
         pos.y = groundY
-        bodyY = groundY + Bot.leg * s + Bot.halfH * s + hop + bob(dt)
+        bodyY = groundY + Bot.leg * s * (1 - 0.6 * sit) + Bot.halfH * s + hop + bob(dt)
 
         breathe(dt: dt, rng: &rng, top: place.topY)
     }
@@ -396,8 +663,15 @@ final class Bot {
 
     private func pick(_ rng: inout RNG, _ place: Workshop) -> Task {
         let r = rng.uni()
+        if load == nil && rng.uni() < 0.05 { return .sleep(rng.range(8, 14)) }
+        if load == nil && rng.uni() < 0.1, let c = place.looseCrate(near: pos) {
+            c.claimed = true
+            return .fetch(c)
+        }
         if r < 0.4, let term = place.freeTerminal(near: pos, rng: &rng) {
             term.user = self
+            // now and then it brings a coffee along
+            if load == nil && !term.mug && rng.uni() < 0.35 { load = .mug }
             return .goType(term)
         }
         if r < 0.72 { return .wander(place.somewhere(&rng, from: self)) }
@@ -461,7 +735,7 @@ final class Bot {
         nextBreath -= dt
         if nextBreath <= 0 {
             // breathing harder when it has just jumped about
-            nextBreath = rng.range(2.6, 4.8) * (1 - 0.4 * cheering)
+            nextBreath = rng.range(2.6, 4.8) * (1 - 0.4 * cheering) * (asleep ? 1.6 : 1)
             let mouth = V3(pos.x, bodyY, pos.z) + fwd * (Bot.halfD * s + 0.015) + V3(0, -0.035 * s, 0)
             var delay: Float = 0
             for _ in 0..<(3 + rng.int(4)) {
@@ -481,6 +755,11 @@ final class Bot {
             }
             if bubbles[k].p.y > top + 0.3 { bubbles.remove(at: k) } else { k += 1 }
         }
+        for i in zeds.indices {
+            zeds[i].age += dt
+            zeds[i].p += V3(0.025 * sin(zeds[i].age * 2 + ph), 0.07, 0) * dt
+        }
+        zeds.removeAll { $0.age > 3.2 }
     }
 
     // MARK: drawing
@@ -527,6 +806,18 @@ final class Bot {
             beam(buf, cam, hip, foot.at + V3(0, 0.004, 0), 0.034 * s, side: f, mat: Mat.bot, oid: oid + 2 + UInt16(i))
         }
 
+        // what it carries, held in front
+        let held = c + f * (d + 0.045 * s) - up * (0.01 * s)
+        switch load {
+        case .crate(let cr):
+            cr.pos = held - up * (0.035 * s)
+            cr.yaw = yaw
+            box(buf, cam, held, r * (0.06 * s), up * (0.045 * s), f * (0.04 * s), mat: Mat.crate, oid: oid + 11)
+        case .mug:
+            drawMug(buf, cam, at: held - up * (0.02 * s), side: r, out: f, size: s, oid: oid + 11)
+        case nil: break
+        }
+
         // arms: short stubs at the sides; forward and tapping to type, up in the air to cheer
         for side in [Float(1), -1] {
             let shoulder = c + r * (side * (w + 0.01 * s)) + up * (0.01 * s) + f * (0.015 * s)
@@ -537,6 +828,18 @@ final class Bot {
             let upDir = r * (side * (0.55 + 0.25 * wave)) + up * 1
             var dir = lerp(rest, typeDir, typing)
             dir = norm(lerp(dir, upDir, cheering))
+            // talking: hands out in front, moving as it speaks
+            let gest = sin(time * 4.3 + (side > 0 ? 0 : 2.1) + ph)
+            dir = norm(lerp(dir, r * (side * 0.6) + up * (0.15 + 0.45 * gest) + f * 0.8, talking))
+            // holding something out in front with both hands
+            dir = norm(lerp(dir, r * (side * 0.12) + up * -0.15 + f * 1, carrying))
+            // a high five: the near hand up and out towards the other
+            if side == fiveSide { dir = norm(lerp(dir, r * (side * 0.9) + up * 0.9 + f * 0.3, fiving)) }
+            // banging on the side of the monitor
+            if side > 0 {
+                let bang = max(0, sin(time * 11))
+                dir = norm(lerp(dir, r * 0.25 + up * (0.1 + 0.6 * bang) + f * 1, banging))
+            }
             if side > 0 {
                 // the waving hand: up beside the head, swinging from side to side
                 let sway = sin(time * 8 + ph)
@@ -563,11 +866,12 @@ final class Bot {
         if fx >= inW { return (u > 0 ? ch("]") : ch("["), maskTint * 0.85) }
         if fy >= inH { return (v > my ? ch("-") : ch("="), maskTint * 0.75) }
         // the eyes: two tall dark bars, moved to where it looks
-        let eh: Float = blink > 0 ? 0.04 : 0.3
+        let shut = blink > 0 || asleep
+        let eh: Float = shut ? 0.04 : 0.3
         let cx = look.x * 0.2, cy = my + look.y * 0.06
         for e: Float in [-0.3, 0.3] {
             if abs(u - (e + cx)) < 0.14 && abs(v - cy) < eh {
-                return blink > 0 ? (ch("-"), rgb(60, 30, 24)) : (0, .zero)
+                return shut ? (ch("-"), rgb(60, 30, 24)) : (0, .zero)
             }
         }
         // the body seen through the glass: the same, a little paler and bluer
@@ -609,6 +913,16 @@ final class Workshop: Habitat {
     private var sway: Float = 0
     private var bobY: Float = 0
     private var nextWave: Float = 600
+    private var nextMeet: Float = 12
+    private var nextPulse: Float = 70
+    /// seconds into the spark's glow, 0 when it is not glowing
+    private var pulse: Float = 0
+    private var nextFish: Float = 45
+    private var fishY: Float = 0.7
+    private(set) var visitor: Fish?
+    private var crates: [Crate] = []
+    /// the middle of the spark, where they look when it glows
+    var sparkMiddle: V3 { sparkAt }
 
     /// how big the bots and their computers are next to the reef's crab
     static let unit: Float = 1.15
@@ -616,6 +930,7 @@ final class Workshop: Habitat {
     static let botOids: UInt16 = 12
     static let termOid: UInt16 = 1900
     static let sparkOid: UInt16 = 1800
+    static let crateOid: UInt16 = 1850
 
     init(grid: Grid, seed: UInt64, rng: inout RNG) {
         self.grid = grid
@@ -687,6 +1002,12 @@ final class Workshop: Habitat {
             bots.append(b)
         }
 
+        // a box or two lying about, for them to carry from place to place
+        for _ in 0..<(1 + rng.int(2)) {
+            let p = place(&rng)
+            crates.append(Crate(pos: p, yaw: rng.range(0, TAU)))
+        }
+
         for _ in 0..<Int(40 * max(visW, visH) / 2.7) {
             snow.append(Snow(p: V3(rng.range(-visW, visW), rng.range(0.05, topY + 0.3), rng.range(-3, 3.2)),
                              ph: rng.range(0, TAU), sp: rng.range(0.4, 1.6), drift: rng.range(0.6, 1.4)))
@@ -724,6 +1045,34 @@ final class Workshop: Habitat {
         return best
     }
 
+    /// A computer went wrong: the nearest bot with nothing to do comes over to help.
+    func callHelp(_ term: Terminal, rng: inout RNG) {
+        let free = bots.filter { $0.idle && $0.load == nil && $0 !== term.user }
+        guard let h = free.min(by: { simd_length($0.pos - term.pos) < simd_length($1.pos - term.pos) }) else {
+            // nobody to help: banging on it works in the end
+            term.helper = nil
+            term.mending = 6
+            term.broken = true
+            fixAlone.append((term, 6))
+            return
+        }
+        term.helper = h
+        h.task = .goHelp(term)
+    }
+    private var fixAlone: [(Terminal, Float)] = []
+
+    /// It worked: the others close by turn to look.
+    func showOff(_ term: Terminal, by b: Bot, rng: inout RNG) {
+        for o in bots where o !== b && o.idle && o.load == nil && simd_length(o.pos - term.pos) < 2.2 {
+            o.task = .notice(term.pos + V3(0, 0.2 * Workshop.unit, 0), rng.range(2, 3))
+        }
+    }
+
+    /// A box on the sand that nobody is after.
+    func looseCrate(near p: V3) -> Crate? {
+        crates.filter { !$0.held && !$0.claimed }.min { simd_length($0.pos - p) < simd_length($1.pos - p) }
+    }
+
     func freeTerminal(near p: V3, rng: inout RNG) -> Terminal? {
         let free = terminals.filter { $0.user == nil }
         guard !free.isEmpty else { return nil }
@@ -732,7 +1081,7 @@ final class Workshop: Habitat {
 
     /// Bots do not walk through each other or through the desks.
     func keepClear(_ b: Bot) {
-        for o in bots where o !== b {
+        for o in bots where o !== b && !b.talks(to: o) {
             // one in front of another hides it, so depth counts for less than side to side
             let d = V3(b.pos.x - o.pos.x, 0, (b.pos.z - o.pos.z) * 0.45)
             let dist = simd_length(d), room = 0.55 * (b.s + o.s) / 2
@@ -762,13 +1111,59 @@ final class Workshop: Habitat {
         if nextWave <= 0 {
             // once every ten minutes, by one bot
             nextWave = 600
-            let free = bots.filter {
-                switch $0.task { case .type, .goType, .wave: return false; default: return true }
-            }
+            let free = bots.filter { $0.idle && $0.awe <= 0 }
             if !free.isEmpty { free[rng.int(free.count)].task = .wave(rng.range(2.5, 4)) }
+        }
+        // two of them get together for a chat
+        nextMeet -= dt
+        if nextMeet <= 0 {
+            nextMeet = rng.range(25, 55)
+            let free = bots.filter { $0.idle && $0.load == nil && $0.awe <= 0 }
+            if free.count >= 2 {
+                let a = free[rng.int(free.count)]
+                let b = free.filter { $0 !== a }.min { simd_length($0.pos - a.pos) < simd_length($1.pos - a.pos) }!
+                a.task = .meet(b)
+                b.task = .await(a, 14)
+            }
+        }
+        // every few minutes the spark glows, and everyone stops to look up at it
+        nextPulse -= dt
+        if nextPulse <= 0 {
+            nextPulse = rng.range(150, 300)
+            pulse = 0.001
+            for b in bots { b.awe = rng.range(2.8, 3.6) }
+        }
+        if pulse > 0 { pulse += dt; if pulse > 3 { pulse = 0 } }
+        // now and then a small fish swims through
+        if let fish = visitor {
+            fish.phase += TAU * 1.7 * dt
+            fish.pos += fish.F * (0.32 * dt)
+            fish.pos.y = fishY + 0.05 * sin(fish.phase * 0.12)
+            if abs(fish.pos.x) > visW * 0.75 { visitor = nil }
+        } else {
+            nextFish -= dt
+            if nextFish <= 0 {
+                nextFish = rng.range(120, 240)
+                let fish = Fish(size: 0.42, oid: 1)
+                let dir: Float = rng.uni() < 0.5 ? 1 : -1
+                fishY = rng.range(0.55, 0.95)
+                fish.pos = V3(-dir * visW * 0.72, fishY, rng.range(-0.1, 0.7))
+                fish.yaw = dir > 0 ? 0 : .pi
+                fish.F = V3(dir, 0, 0)
+                fish.U = V3(0, 1, 0)
+                fish.S = simd_cross(fish.F, fish.U)
+                fish.effort = 0.45
+                visitor = fish
+                // some of them turn to watch it go by
+                for b in bots where b.idle && b.load == nil && rng.uni() < 0.6 { b.task = .follow(rng.range(6, 10)) }
+            }
         }
         for b in bots { b.update(dt: dt, t: t, rng: &rng, place: self) }
         for term in terminals { term.step(dt) }
+        for k in fixAlone.indices.reversed() {
+            fixAlone[k].1 -= dt
+            if fixAlone[k].1 <= 0 { fixAlone[k].0.broken = false; fixAlone.remove(at: k) }
+        }
         for i in 0..<snow.count {
             var s = snow[i]
             s.p.x += (0.03 * s.drift + 0.015 * sin(t * 0.2 + s.ph)) * dt
@@ -792,9 +1187,26 @@ final class Workshop: Habitat {
         drawSeabed(buf)
         drawSpark(buf, t)
         for term in terminals { term.draw(buf, cam) }
+        for c in crates where !c.held {
+            let f = V3(sin(c.yaw), 0, cos(c.yaw)), r = V3(cos(c.yaw), 0, -sin(c.yaw)), u = Workshop.unit
+            box(buf, cam, c.pos + V3(0, 0.045 * u, 0), r * (0.06 * u), V3(0, 0.045 * u, 0), f * (0.04 * u), mat: Mat.crate, oid: Workshop.crateOid)
+        }
         for b in bots { b.draw(buf, cam, time: t) }
+        visitor?.draw(buf, cam, time: t)
         drawSnow(buf, t)
         drawBubbles(buf)
+        drawZeds(buf)
+    }
+
+    private func drawZeds(_ buf: CellBuffer) {
+        for bot in bots {
+            for z in bot.zeds {
+                let p = cam.project(z.p)
+                if p.z < 0.6 { continue }
+                let fade = 1 - smooth(2.2, 3.2, z.age)
+                buf.plot(V3(p.x, p.y, p.z - 0.05), z.age < 1 ? ch("z") : ch("Z"), rgb(200, 215, 255) * (0.85 * fade))
+            }
+        }
     }
 
     /// A point of the spark, from its own plane (x right, y up, z out of it) into the water.
@@ -865,11 +1277,19 @@ final class Workshop: Habitat {
         let ripple = vnoise(Float(c) * 0.11 + t * 0.12, Float(r) * 0.2 - t * 0.07)
         l *= 0.78 + 0.42 * ripple
         l *= 0.85 + 0.2 * smooth(1, 0, p.x)
+        // the glow: a wave of light from the middle outwards, and back
+        var glow: Float = 0
+        if pulse > 0 {
+            let front = pulse * 0.9
+            glow = 1.2 * exp(-pow((p.x - front) * 3, 2)) * smooth(3, 2, pulse) + 0.8 * sin(.pi * min(pulse / 3, 1))
+        }
+        let hot = lerp(clay, rgb(255, 222, 180), 0.75 * min(glow, 1))
+        l = min(1, l * (1 + 0.6 * glow))
         let e = buf.rim(c, r)
-        if e.edge { return (rimGlyph(e.gx, e.gy, round: true), clay * (0.55 + 0.4 * l)) }
+        if e.edge { return (rimGlyph(e.gx, e.gy, round: true), hot * min(1.3, (0.55 + 0.4 * l) * (1 + 0.4 * glow))) }
         let ramp = Workshop.sparkRamp
         let k = min(Int(pow(clamp01(l), 0.9) * Float(ramp.count)), ramp.count - 1)
-        return (ramp[k], clay * (0.42 + 0.68 * l))
+        return (ramp[k], hot * min(1.3, (0.42 + 0.68 * l) * (1 + 0.5 * glow)))
     }
 
     static let sparkRamp: [UInt8] = Array(":=+*x#%&@".utf8)
@@ -1036,6 +1456,21 @@ final class Workshop: Habitat {
             // drawn in outline, faintly, so the bots stand out in front of them
             buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: false) : (l > 0.7 ? ch("=") : ch(":"))
             buf.color[i] = deskTint * (e.edge ? 0.4 + 0.5 * l : 0.25 + 0.35 * l)
+            return true
+        case Mat.crate:
+            let l = buf.lum[i]
+            let e = buf.rim(c, r)
+            let brown = rgb(176, 128, 78)
+            // a strip of tape across the top
+            let tape = abs(buf.par[i].x) < 0.15 && Int(buf.par[i].z.rounded()) == 2
+            buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: false) : (tape ? ch("=") : (l > 0.6 ? ch("#") : ch("+")))
+            buf.color[i] = (tape ? rgb(210, 190, 150) : brown) * (0.4 + 0.6 * l)
+            return true
+        case Mat.mug:
+            let l = buf.lum[i]
+            let e = buf.rim(c, r)
+            buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: true) : ch("U")
+            buf.color[i] = rgb(235, 235, 240) * (0.45 + 0.55 * l)
             return true
         case Mat.screen:
             let id = buf.oid[i]
