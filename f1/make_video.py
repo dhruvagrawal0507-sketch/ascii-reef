@@ -36,6 +36,8 @@ ap.add_argument("--part", type=int, default=0, help="with --parts: which share o
 ap.add_argument("--parts", type=int, default=1, help="split the loop over this many runs (in parallel)")
 ap.add_argument("--segment", type=int, default=60, help="frames per segment file")
 ap.add_argument("--haze", type=float, default=0.22)
+ap.add_argument("--model-car", action="store_true",
+                help="draw the car as the rendered 3D model over the characters, not as characters")
 args = ap.parse_args()
 
 W, H = map(int, args.size.split("x"))
@@ -71,8 +73,18 @@ def to8(x):
 
 
 def ascii_frame(layers):
-    pic, _ = asc(layers["img"], layers["car"], layers["mask"], layers["trans"], layers.get("mat"), layers.get("depth"))
-    return pic
+    if not args.model_car:
+        pic, _ = asc(layers["img"], layers["car"], layers["mask"], layers["trans"], layers.get("mat"), layers.get("depth"))
+        return pic
+    # characters for everything but the car, then the picture itself where the car is
+    # (the picture already has the smoke in front of the car mixed in)
+    mask = layers["mask"]
+    pic, _ = asc(layers["img"], layers["car"], np.zeros_like(mask), layers["trans"], None, None)
+    from scipy.ndimage import gaussian_filter
+    m = gaussian_filter(mask.astype(np.float32), 0.8 * mask.shape[1] / 1920)[..., None]
+    h, w = pic.shape[:2]
+    m = m[:h, :w]
+    return np.clip(pic, 0, 1) * (1 - m) + np.clip(layers["img"][:h, :w], 0, 1) * m
 
 
 def blend(a, b, w):

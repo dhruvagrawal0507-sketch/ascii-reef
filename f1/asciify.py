@@ -9,8 +9,33 @@ FONT = "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf"
 CHARS = " .,:;'`-_~^=+*<>/\\|()[]v#%@oO0"
 
 
-def atlas(cw, ch, chars=CHARS):
-    """Coverage masks (0..1) of each character in a cw x ch cell."""
+def atlas(cw, ch, chars=CHARS, fill=None):
+    """Coverage masks (0..1) of each character in a cw x ch cell.
+    fill: draw each character over the whole cell (one line of the font
+    stretched to the cell), so the characters are as big as the cell allows
+    and the rows sit tight; otherwise the font is fitted to the cell width."""
+    import os
+    if fill is None:
+        fill = os.environ.get("ASCII_FILL", "0") == "1"
+    if fill:
+        S = 4
+        fb = ImageFont.truetype(FONT, 48 * S)
+        asc_, desc_ = fb.getmetrics()
+        adv = fb.getlength("M")
+        # the band from cap top to the bottom of brackets, which is where the ink of these characters lives
+        top_ = fb.getbbox("|")[1]
+        bot_ = fb.getbbox("|")[3]
+        uniq, masks = [], []
+        for c in chars:
+            if c in uniq:
+                continue
+            uniq.append(c)
+            big = Image.new("L", (int(adv), int(bot_ - top_)), 0)
+            d = ImageDraw.Draw(big)
+            d.text(((adv - fb.getlength(c)) / 2, -top_), c, font=fb, fill=255)
+            sm = big.resize((cw * 4, ch * 4), Image.BOX).resize((cw, ch), Image.BOX)
+            masks.append(np.asarray(sm, np.float32) / 255.0)
+        return uniq, np.stack(masks)
     size = ch
     font = ImageFont.truetype(FONT, size)
     # shrink the font until the widest character fits the cell
