@@ -99,8 +99,12 @@ def parse_gp4(path):
     return dict(V=V, T=T, tri_obj=tri_obj, tri_mat=tri_mat, names=names, mats=mats)
 
 
-def build(folder, tex_size=512, sigma=5.0):
-    cache = os.path.join(folder, "rb19_cache.npz")
+def build(folder, tex_size=512, sigma=5.0, sharp=False):
+    """sharp: the livery exactly as painted (2048 px maps, kept as bytes);
+    otherwise lettering painted out and blurred."""
+    if sharp:
+        tex_size = 2048
+    cache = os.path.join(folder, "rb19_cache_sharp.npz" if sharp else "rb19_cache.npz")
     if os.path.exists(cache):
         z = np.load(cache, allow_pickle=True)
         return {k: z[k] for k in z.files}
@@ -111,7 +115,7 @@ def build(folder, tex_size=512, sigma=5.0):
     nrm = V[:, 3:6]
     uv = V[:, 6:8]
     to_ours = lambda p, shift: np.stack([p[:, 2] - (MID_Z if shift else 0), p[:, 1] + (GROUND if shift else 0),
-                                         -p[:, 0]], 1)
+                                         p[:, 0]], 1)   # GP4 +x is the car's left (lettering reads right this way)
     P = to_ours(pos, True).astype(np.float32)
     N = to_ours(nrm, False).astype(np.float32)
     keep = np.array([not any(s in g["names"][o] for s in SKIP) if o < len(g["names"]) else True
@@ -128,9 +132,10 @@ def build(folder, tex_size=512, sigma=5.0):
         if f is None:
             maps.append(np.full((tex_size, tex_size, 3), 0.05, np.float32))
             continue
-        maps.append(clean_and_blur(load_texture(os.path.join(folder, f), tex_size), sigma))
+        t = load_texture(os.path.join(folder, f), tex_size)
+        maps.append(t if sharp else clean_and_blur(t, sigma))
     out = dict(P=P, N=N, UV=uv.astype(np.float32), T=T.astype(np.int32), tri_obj=tri_obj.astype(np.int32),
                tri_mat=tri_mat.astype(np.int32), names=np.array(g["names"]), mats=np.array(g["mats"]),
-               maps=np.stack(maps).astype(np.float32))
+               maps=(np.clip(np.stack(maps), 0, 1) * 255 + 0.5).astype(np.uint8))
     np.savez_compressed(cache, **out)
     return out

@@ -513,7 +513,7 @@ def _use_model(folder):
     wheels stay ours, since the game model leaves them to the game."""
     global BODY, BODY_UV, TEX_MAPS
     import rb19
-    m = rb19.build(folder)
+    m = rb19.build(folder, sharp=os.environ.get("F1_LIVERY", "sharp") == "sharp")
     P, Nn, T = m["P"], m["N"], m["T"]
     names = [str(n) for n in m["names"]]
     obj = m["tri_obj"]

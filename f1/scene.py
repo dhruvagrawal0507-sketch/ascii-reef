@@ -229,7 +229,7 @@ class Scene:
             ti = np.clip(np.round(uvt[:, 2]).astype(np.int64), 0, len(maps) - 1)
             u = np.mod(uvt[:, 0], 1.0) * (S - 1)
             v = np.mod(uvt[:, 1], 1.0) * (S - 1)
-            c = maps[ti, v.astype(np.int64), u.astype(np.int64)]
+            c = maps[ti, v.astype(np.int64), u.astype(np.int64)].astype(np.float32) / 255.0
             base[tx] = (c ** 2.2) * 0.9
         # wheels: where on the wheel, in its own turning frame
         wh = (mm == TYRE) | (mm == RIM)
@@ -257,8 +257,8 @@ class Scene:
             spoke = 0.5 + 0.5 * np.cos(nsp * (ang + spin))
             spoke = (spoke ** 6) * blur + 0.18 * (1 - blur)
             rim = mm[wh] == RIM
-            bright = np.where(rim & (r > 0.06), 0.03 + 0.25 * spoke, 0.0)
-            b = np.where(rim[:, None], np.array([0.03, 0.03, 0.035], np.float32) + bright[:, None], b)
+            bright = np.where(rim & (r > 0.06), 0.01 + 0.10 * spoke, 0.0)
+            b = np.where(rim[:, None], np.array([0.012, 0.012, 0.014], np.float32) + bright[:, None], b)
             base[wh] = b
         nk = np.clip(nn @ L_KEY, 0, 1)
         nb = np.clip(nn @ L_BACK, 0, 1)
