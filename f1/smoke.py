@@ -42,7 +42,7 @@ class Smoke:
         self.time = 0.0
         self.relax_tau = 5.0
         self.cool_tau = 3.0
-        self.fade_tau = 7.0
+        self.fade_tau = 3.5
         self.jacobi_iters = 40
 
     # ---- particles -------------------------------------------------------
@@ -101,6 +101,13 @@ class Smoke:
             advect(self.t0, self.t1, u, v, w, -s)
             maccormack(f0, self.t0, self.t1, f, u, v, w, s)
         np.maximum(self.rho, 0, out=self.rho)
+        # smoke thins out faster high up, so it does not pile into a flat
+        # sheet under the top of the grid
+        if not hasattr(self, "_hdecay") or self._hdecay[0] != dt:
+            y = self.o[1] + (np.arange(self.n[1]) + 0.5) * h
+            rate = np.clip((y - 4.5) / (self.n[1] * h - 4.5), 0, 1) / 2.0
+            self._hdecay = (dt, np.exp(-dt * rate).astype(np.float32)[None, :, None])
+        self.rho *= self._hdecay[1]
         edge_fade(self.rho, self.temp, 6, 0.9)
 
     def project(self):

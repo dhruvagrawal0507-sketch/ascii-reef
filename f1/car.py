@@ -107,7 +107,7 @@ class Car:
         self.steer = -0.45 * direction   # counter-steer
         self.wheel_spin += 60.0 / 30.0
 
-    def routine(self, t, center, loop=36.0, turns=8, cycles=3, swing=0.45, ellipse=(1.4, 0.9), phase=0.0):
+    def routine(self, t, center, loop=36.0, turns=8, cycles=3, swing=0.45, ellipse=(0.9, 0.55), phase=0.0):
         """Doughnuts the way a real car does them.
 
         The middle of the front axle runs round a small ellipse and the front
