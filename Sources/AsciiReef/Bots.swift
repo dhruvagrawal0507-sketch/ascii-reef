@@ -21,7 +21,8 @@ extension Mat {
     static let bigBubble: UInt8 = 23  // the big bubble a tank burps out
     static let pearl: UInt8 = 24   // the pearl, glowing
     static let bottle: UInt8 = 25  // the bottle with a message in it, and the note
-    static let lamp: UInt8 = 26    // a headlamp, at night
+    static let flood: UInt8 = 26   // a floodlight on its pole, at night
+    static let clock: UInt8 = 27   // the big clock behind the spark
 }
 
 /// Whether the Mac is running on its battery, or in Low Power Mode: then one bot does the gardening.
@@ -436,8 +437,6 @@ final class Bot {
     private var gardenMoves = 0
     /// its body twisted on its legs, as it struggles
     private var twist: Float = 0
-    /// a headlamp on, at night
-    var lamp = false
     private var asleep = false
     private var nextZed: Float = 0
     private var hop: Float = 0
@@ -993,10 +992,14 @@ final class Bot {
     }
 
     private func pick(_ rng: inout RNG, _ place: Workshop) -> Task {
-        // the one up at night works on, by the light of its lamp
-        if lamp {
-            if rng.uni() < 0.7, let term = place.freeTerminal(near: pos, rng: &rng) { term.user = self; return .goType(term) }
-            return rng.uni() < 0.5 ? .look(rng.range(2, 4)) : .wander(place.somewhere(&rng, from: self))
+        // the one up at night works on under the floodlights, and stays on its own side
+        if place.owl === self, let desk = place.owlDesk {
+            if rng.uni() < 0.75 && (desk.user == nil || desk.user === self) { desk.user = self; return .goType(desk) }
+            if rng.uni() < 0.5 { return .look(rng.range(2, 4)) }
+            let a = rng.range(0, TAU)
+            var p = desk.spot + V3(cos(a), 0, 0.6 * sin(a)) * rng.range(0.15, 0.35)
+            p.y = place.seabed.height(p.x, p.z)
+            return .wander(p)
         }
         // on battery one of them sees to the garden
         if place.gardener === self && place.battery && load == nil && rng.uni() < 0.6 { return .goGarden(place.gardenSpot(&rng)) }
@@ -1147,12 +1150,6 @@ final class Bot {
             beam(buf, cam, hip, foot.at + V3(0, 0.004, 0), 0.034 * s, side: f, mat: Mat.bot, oid: oid + 2 + UInt16(i))
         }
 
-        // a headlamp on its brow, at night
-        if lamp {
-            box(buf, cam, c + up * (h + 0.01 * s) + f * (d * 0.55), r * (0.022 * s), up * (0.01 * s), f * (0.02 * s), mat: Mat.desk, oid: oid + 14)
-            box(buf, cam, c + up * (h + 0.012 * s) + f * (d * 0.55 + 0.02 * s), r * (0.014 * s), up * (0.008 * s), f * (0.003 * s), mat: Mat.lamp, oid: oid + 15)
-        }
-
         // what it carries, held in front
         let held = c + f * (d + 0.045 * s) - up * (0.01 * s)
         switch load {
@@ -1274,14 +1271,6 @@ final class Bot {
         return V3(pos.x, bodyY + 0.22 * s, pos.z)
     }
 
-    /// Where its headlamp is, and which way it shines.
-    var lampBeam: (V3, V3) {
-        let (r, up, f) = frame
-        _ = r
-        let at = V3(pos.x, bodyY, pos.z) + up * (Bot.halfH * s + 0.012 * s) + f * (Bot.halfD * s + 0.02 * s)
-        return (at, norm(f - up * (0.35 - 0.6 * look.y)))
-    }
-
     /// The character of a cell of the front of the body: eyes behind a dive mask, or the body.
     /// `u`, `v` across the front, -1...1. Nil where it is just the body.
     func face(_ u: Float, _ v: Float, _ fill: (UInt8, V3)) -> (UInt8, V3)? {
@@ -1337,7 +1326,36 @@ final class Workshop: Habitat {
     /// the spark: where its middle is, how far its rays reach, and its rays (angle, length, width)
     private let sparkAt: V3
     private let sparkR: Float
-    private var rays: [(a: Float, len: Float, w: Float)] = []
+    /// The outline of the Claude mark, traced from the logo itself: twelve uneven rays with blunt ends.
+    /// Round its middle, x right and y up, the longest ray reaching 1.
+    static let outline: [(Float, Float)] = [
+        (-0.0448, 0.2203), (-0.0552, 0.2300), (-0.0778, 0.3064), (-0.2273, 0.6001), (-0.3402, 0.8527),
+        (-0.3743, 0.8817), (-0.4255, 0.8920), (-0.4540, 0.8910), (-0.4837, 0.8726), (-0.5290, 0.8069),
+        (-0.5266, 0.7662), (-0.5127, 0.7188), (-0.2451, 0.2516), (-0.2548, 0.2418), (-0.2621, 0.2444),
+        (-0.6500, 0.5406), (-0.6837, 0.5586), (-0.7419, 0.5642), (-0.7611, 0.5581), (-0.7645, 0.5453),
+        (-0.7977, 0.5131), (-0.7930, 0.4578), (-0.7843, 0.4303), (-0.7651, 0.4068), (-0.5582, 0.2603),
+        (-0.2487, 0.0574), (-0.2349, 0.0435), (-0.2363, 0.0353), (-0.2393, 0.0304), (-0.8909, 0.0819),
+        (-0.9280, 0.0568), (-0.9339, 0.0326), (-0.8967, -0.0196), (-0.8449, -0.0295), (-0.5345, -0.0444),
+        (-0.2768, -0.0488), (-0.2759, -0.0536), (-0.2472, -0.0537), (-0.2411, -0.0590), (-0.2403, -0.0712),
+        (-0.2595, -0.0881), (-0.5955, -0.2745), (-0.7319, -0.3689), (-0.7458, -0.3882), (-0.7506, -0.4422),
+        (-0.7168, -0.4700), (-0.6462, -0.4652), (-0.6214, -0.4556), (-0.1840, -0.1701), (-0.1647, -0.1632),
+        (-0.1652, -0.1726), (-0.2598, -0.2860), (-0.5361, -0.6446), (-0.5453, -0.6734), (-0.5448, -0.7037),
+        (-0.5001, -0.7276), (-0.4624, -0.7189), (-0.3361, -0.5821), (-0.0803, -0.2299), (-0.0642, -0.2203),
+        (-0.1708, -0.7705), (-0.1519, -0.8198), (-0.1125, -0.8545), (-0.0978, -0.8586), (-0.0513, -0.8392),
+        (-0.0284, -0.8122), (0.0210, -0.2826), (0.0340, -0.2766), (0.0686, -0.3374), (0.1109, -0.4140),
+        (0.2002, -0.5502), (0.3232, -0.7175), (0.3806, -0.7233), (0.3815, -0.7175), (0.4079, -0.7137),
+        (0.4222, -0.6889), (0.4191, -0.6213), (0.4139, -0.6022), (0.2122, -0.2974), (0.2144, -0.2871),
+        (0.4388, -0.4746), (0.5779, -0.5779), (0.6082, -0.5873), (0.6345, -0.5516), (0.6253, -0.5154),
+        (0.2675, -0.1855), (0.2113, -0.1257), (0.2342, -0.1232), (0.7196, -0.2408), (0.8121, -0.1987),
+        (0.8161, -0.1586), (0.7787, -0.1129), (0.7263, -0.0795), (0.2725, -0.0286), (0.3911, 0.0017),
+        (0.6719, 0.0588), (0.7842, 0.0893), (0.8118, 0.1431), (0.8078, 0.1644), (0.7949, 0.1799),
+        (0.7510, 0.2012), (0.7334, 0.2034), (0.4480, 0.1521), (0.2796, 0.1144), (0.2674, 0.1191),
+        (0.3193, 0.2134), (0.5640, 0.5352), (0.5862, 0.6124), (0.5408, 0.6860), (0.5349, 0.6847),
+        (0.5287, 0.6953), (0.4558, 0.6953), (0.4170, 0.6673), (0.3078, 0.5497), (0.1758, 0.3857),
+        (0.1120, 0.2957), (0.0871, 0.2721), (0.0745, 0.2734), (0.1660, 0.7811), (0.1634, 0.8032),
+        (0.1270, 0.8500), (0.0908, 0.8641), (0.0363, 0.8306), (0.0100, 0.7657), (-0.0163, 0.4681),
+        (-0.0257, 0.4208), (-0.0306, 0.3335), (-0.0350, 0.3331), (-0.0394, 0.2237)
+    ]
     private var spin: Float = 0
     private var sway: Float = 0
     private var bobY: Float = 0
@@ -1364,7 +1382,18 @@ final class Workshop: Habitat {
     private var dark: Float = 0
     /// the one that stays up at night
     private(set) var owl: Bot?
-    private let pileAt: V3
+    /// the computer it works at, with the floodlights on it
+    private(set) var owlDesk: Terminal?
+    private var pileAt = V3.zero
+
+    // the clock, big, behind the spark
+    private var clockText = ""
+    private var nextTick: Float = 0
+    private let clockTop: Float
+    private let clockPix: Float
+    private let clockZ: Float = -1.7
+    static let clockOid: UInt16 = 1880
+    static let floodOid: UInt16 = 1890
 
     // the sea grass, and the bot that sees to it while the Mac runs on its battery
     /// for trying it out: on battery or not, instead of asking the Mac
@@ -1476,13 +1505,6 @@ final class Workshop: Habitat {
         let k = (cam.pos.z - depth) / cam.pos.z
         sparkR = min(0.36 * visH * k, 0.44 * visW * k)
         sparkAt = V3(0, cam.pos.y + (horizon - 0.41) * visH * k, depth)
-        // twelve rays, not quite even: some longer, some thinner, as in the drawn mark
-        let lens: [Float] = [1.0, 0.86, 0.95, 0.8, 0.97, 0.84, 0.92, 0.78, 1.0, 0.83, 0.9, 0.8]
-        let wids: [Float] = [1.0, 0.85, 0.95, 0.8, 1.0, 0.9, 0.85, 0.8, 1.0, 0.82, 0.92, 0.85]
-        for i in 0..<12 {
-            let a = Float(i) / 12 * TAU + 0.09 * sin(Float(i) * 2.3)
-            rays.append((a, lens[i], wids[i]))
-        }
 
         // the computers: a few, round the spark, their screens turned this way and that
         let spots: [(Float, Float, Float)] = landscape
@@ -1501,7 +1523,10 @@ final class Workshop: Habitat {
             let x = xf * vw * (cz - z) / cz
             return V3(x, sb.height(x, z), z)
         }
-        pileAt = landscape ? spot(0.1, 0.95) : spot(0.05, 0.9)
+        // the clock: in the top part of the picture, further back than the spark, so its rays pass in front of it
+        let kc = (cam.pos.z - clockZ) / cam.pos.z
+        clockTop = cam.pos.y + (horizon - (landscape ? 0.07 : 0.1)) * visH * kc
+        clockPix = (landscape ? 0.2 : 0.11) * visH * kc / 7
         gardenAt = landscape ? spot(0.3, 1.25) : spot(0.22, 1.2)
         kelp = Kelp(on: seabed)
         let kelpSide: Float = rng.uni() < 0.5 ? -1 : 1
@@ -1633,15 +1658,32 @@ final class Workshop: Habitat {
         return .day
     }
 
-    /// Night falls: one stays up with a headlamp, the rest go and sleep in a heap.
+    /// A place on the sand, `xf` of the way across the picture from the middle at depth `z`.
+    private func ground(_ xf: Float, _ z: Float) -> V3 {
+        let x = xf * visW * (cam.pos.z - z) / cam.pos.z
+        return V3(x, seabed.height(x, z), z)
+    }
+
+    /// Night falls: one stays up working under floodlights on one side; the rest sleep in a heap on the other.
     private func nightFalls(_ rng: inout RNG, atOnce: Bool) {
-        let up = bots.first { if case .type = $0.task { return true } else { return false } } ?? bots[rng.int(bots.count)]
+        // the computer furthest to one side is where the work goes on
+        let desk = terminals.max { abs($0.pos.x) < abs($1.pos.x) }!
+        owlDesk = desk
+        let up = desk.user ?? bots.min { simd_length($0.pos - desk.spot) < simd_length($1.pos - desk.spot) }!
         owl = up
-        up.lamp = true
+        for b in bots { b.dropAll(place: self) }
+        desk.user = up
+        if atOnce {
+            up.move(to: desk.spot, yaw: desk.face, ground: seabed)
+            up.task = .type(desk, rng.range(10, 20))
+        } else {
+            up.task = .goType(desk)
+        }
+        // the heap: on the other side of the picture
+        let side: Float = desk.pos.x > 0 ? -1 : 1
+        pileAt = ground(side * 0.3, 0.75)
         var k = 0
         for b in bots where b !== up {
-            b.dropAll(place: self)
-            // a tight heap round one place, each turned its own way
             let ring = max(bots.count - 2, 1)
             let a = Float(k - 1) / Float(ring) * TAU + 0.4, r: Float = k == 0 ? 0 : 0.25 * Workshop.unit
             let p = pileAt + V3(r * cos(a), 0, 0.7 * r * sin(a))
@@ -1654,12 +1696,11 @@ final class Workshop: Habitat {
             }
             k += 1
         }
-        if gardener !== up { gardener = nil }
+        gardener = nil
     }
 
-    /// Morning: the one that was up puts its lamp away; the others wake, one by one.
+    /// Morning: the one that was up is free again; the others wake, one by one. The floodlights fade with the dark.
     private func dayBreaks(_ rng: inout RNG) {
-        owl?.lamp = false
         owl = nil
         for b in bots {
             switch b.task {
@@ -1667,6 +1708,21 @@ final class Workshop: Habitat {
             default: break
             }
         }
+    }
+
+    /// The two floodlights: where each pole stands, where its lamp is, and what it shines on.
+    func floods(_ desk: Terminal) -> [(foot: V3, head: V3, at: V3)] {
+        let u = Workshop.unit
+        let target = (desk.pos + desk.spot) * 0.5 + V3(0, 0.1 * u, 0)
+        var out: [(V3, V3, V3)] = []
+        // both on the outer side of the desk, away from the spark, one in front of it and one behind
+        let outer: Float = desk.pos.x >= 0 ? 1 : -1
+        for (base, dx, dz) in [(desk.spot, Float(0.5), Float(0.2)), (desk.pos, 0.38, -0.4)] {
+            var foot = base + V3(outer * dx * u, 0, dz * u)
+            foot.y = seabed.height(foot.x, foot.z)
+            out.append((foot, foot + V3(0, 0.78 * u, 0), target))
+        }
+        return out
     }
 
     /// The first morning: nobody here yet, and they come in from the sides one after another.
@@ -1744,10 +1800,13 @@ final class Workshop: Habitat {
         for (k, o) in free.prefix(2).enumerated() { o.task = .rescue(b, k == 0 ? 1 : -1) }
     }
 
+    /// For trying it out: look at the clock again, as when the scene starts.
+    func rethinkDay() { started = false; nextClock = 0 }
+
     /// Bots do not walk through each other or through the desks.
     func keepClear(_ b: Bot) {
         if b.arriving { return }
-        for o in bots where o !== b && !b.talks(to: o) && !o.arriving {
+        for o in bots where o !== b && !b.talks(to: o) && !o.arriving && !(owl != nil && (b === owl || o === owl)) {
             // one in front of another hides it, so depth counts for less than side to side
             let d = V3(b.pos.x - o.pos.x, 0, (b.pos.z - o.pos.z) * 0.45)
             let dist = simd_length(d), room = 0.44 * (b.s + o.s) / 2
@@ -1791,6 +1850,16 @@ final class Workshop: Habitat {
         }
         let night = dayPart == .night
         dark += ((night ? 1 : 0) - dark) * min(1, dt * 0.2)
+        if !night && dark < 0.02 { owlDesk = nil }
+        // the time on the clock, as the Mac shows it: 12 or 24 hours
+        nextTick -= dt
+        if nextTick <= 0 {
+            nextTick = 1
+            let f = DateFormatter()
+            let twelve = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: Locale.current)?.contains("a") ?? true
+            f.dateFormat = twelve ? "h:mm" : "HH:mm"
+            clockText = f.string(from: Date())
+        }
         // on battery, one of them goes off to see to the sea grass
         nextPower -= dt
         if nextPower <= 0 {
@@ -2090,7 +2159,9 @@ final class Workshop: Habitat {
 
     func draw(_ buf: CellBuffer, t: Float, cast: (Camera) -> Void, silt: (Camera) -> Void) {
         drawSeabed(buf)
+        drawClock(buf)
         drawSpark(buf, t)
+        if let desk = owlDesk, dark > 0.03 { drawFloods(buf, desk) }
         kelp.draw(buf, cam, lamp: topY, time: t)
         for term in terminals { term.draw(buf, cam) }
         drawGarden(buf, t)
@@ -2111,6 +2182,58 @@ final class Workshop: Habitat {
         }
         drawZeds(buf)
         drawWords(buf)
+    }
+
+    /// Digits five wide and seven high, for the clock.
+    static let digits: [Character: [String]] = [
+        "0": [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+        "1": ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
+        "2": [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
+        "3": [".###.", "#...#", "....#", "..##.", "....#", "#...#", ".###."],
+        "4": ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."],
+        "5": ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
+        "6": ["..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."],
+        "7": ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
+        "8": [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
+        "9": [".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."],
+        ":": [".", ".", "#", ".", "#", ".", "."],
+    ]
+
+    /// The time, big, behind the spark, as on a phone's lock screen: the rays pass in front of it as they turn.
+    private func drawClock(_ buf: CellBuffer) {
+        let px = clockPix
+        let glyphs = clockText.compactMap { Workshop.digits[$0] }
+        guard !glyphs.isEmpty else { return }
+        let width = glyphs.reduce(Float(0)) { $0 + Float($1[0].count + 1) } - 1
+        var x0 = -width / 2 * px
+        for g in glyphs {
+            for (row, line) in g.enumerated() {
+                for (col, c) in line.enumerated() where c == "#" {
+                    let x = x0 + Float(col) * px, y = clockTop - Float(row) * px
+                    let p00 = V3(x, y - px, clockZ), p10 = V3(x + px, y - px, clockZ)
+                    let p01 = V3(x, y, clockZ), p11 = V3(x + px, y, clockZ)
+                    func v(_ q: V3) -> Vtx { Vtx(s: cam.project(q), lum: 1, p: .zero) }
+                    buf.tri(v(p00), v(p10), v(p11), mat: Mat.clock, oid: Workshop.clockOid)
+                    buf.tri(v(p00), v(p11), v(p01), mat: Mat.clock, oid: Workshop.clockOid)
+                }
+            }
+            x0 += Float(g[0].count + 1) * px
+        }
+    }
+
+    /// The floodlights at night: a thin pole, and a lamp on top turned to the one at work.
+    private func drawFloods(_ buf: CellBuffer, _ desk: Terminal) {
+        let u = Workshop.unit
+        for f in floods(desk) {
+            beam(buf, cam, f.foot, f.head, 0.016 * u, side: V3(0, 0, 1), mat: Mat.flood, oid: Workshop.floodOid)
+            // the pole is thinner than a character: a line of them as well, so it never breaks up
+            buf.stroke(cam.project(f.foot) - V3(0, 0, 0.01), cam.project(f.head) - V3(0, 0, 0.01), rgb(176, 182, 198) * (0.7 * dark), glyph: ch("|"))
+            let d = norm(f.at - f.head)
+            let side = norm(simd_cross(d, V3(0, 1, 0)), V3(1, 0, 0))
+            let upv = simd_cross(side, d)
+            box(buf, cam, f.head + d * (0.02 * u), side * (0.04 * u), upv * (0.028 * u), d * (0.025 * u),
+                mat: Mat.flood, oid: Workshop.floodOid + 1)
+        }
     }
 
     /// Words in the water: centred on a point, in front of everything.
@@ -2269,45 +2392,22 @@ final class Workshop: Habitat {
         func vtx(_ x: Float, _ y: Float, _ z: Float, _ rr: Float, _ ray: Float, _ l: Float) -> Vtx {
             Vtx(s: cam.project(sparkPoint(V3(x, y, z))), lum: l, p: V3(rr, ray, 0))
         }
-        let core: Float = 0.2
-        // the middle: a disc the rays grow out of
-        let n = 36
-        let mid = vtx(0, 0, thick, 0, -1, lf)
-        for i in 0..<n {
-            let a0 = Float(i) / Float(n) * TAU, a1 = Float(i + 1) / Float(n) * TAU
-            buf.tri(mid, vtx(core * R * cos(a0), core * R * sin(a0), thick, core, -1, lf),
-                    vtx(core * R * cos(a1), core * R * sin(a1), thick, core, -1, lf), mat: Mat.spark, oid: oid)
-        }
-        for (k, ray) in rays.enumerated() {
-            let dir = SIMD2<Float>(cos(ray.a), sin(ray.a)), side = SIMD2<Float>(-dir.y, dir.x)
-            let len = ray.len * R
-            let wb = 0.085 * R * ray.w, wt = 0.062 * R * ray.w
-            let r0 = 0.12 * R
-            // the outline of a ray: up one side, round its end, down the other
-            var pts: [SIMD2<Float>] = [dir * r0 + side * wb]
-            let shaft = len - wt
-            pts.append(dir * shaft + side * wt)
-            for j in 1..<8 {
-                let a = Float(j) / 8 * .pi
-                pts.append(dir * shaft + (side * cos(a) + dir * sin(a)) * wt)
-            }
-            pts.append(dir * shaft - side * wt)
-            pts.append(dir * r0 - side * wb)
-            let ri = Float(k)
-            let o = vtx(0, 0, thick, 0, ri, lf)
-            for j in 0..<(pts.count - 1) {
-                let a = pts[j], b = pts[j + 1]
-                let ra = simd_length(a) / R, rb = simd_length(b) / R
-                buf.tri(o, vtx(a.x, a.y, thick, ra, ri, lf), vtx(b.x, b.y, thick, rb, ri, lf), mat: Mat.spark, oid: oid)
-                // its edge, seen when the spark is turned a little away
-                let e = norm(simd_cross(V3(b.x - a.x, b.y - a.y, 0), V3(0, 0, 1)))
-                let ew = sparkPoint(V3(e.x, e.y, 0)) - sparkPoint(.zero)
-                let le = 0.25 + 0.45 * max(0, simd_dot(norm(ew), lightDir))
-                let a0 = vtx(a.x, a.y, thick, ra, ri, le), b0 = vtx(b.x, b.y, thick, rb, ri, le)
-                let a1 = vtx(a.x, a.y, -thick, ra, ri, le), b1 = vtx(b.x, b.y, -thick, rb, ri, le)
-                buf.tri(a0, b0, b1, mat: Mat.spark, oid: oid)
-                buf.tri(a0, b1, a1, mat: Mat.spark, oid: oid)
-            }
+        // the mark itself, as a fan from its middle: every point of its outline can be seen from there
+        let o = vtx(0, 0, thick, 0, 0, lf)
+        let pts = Workshop.outline
+        for j in 0..<pts.count {
+            let q0 = pts[j], q1 = pts[(j + 1) % pts.count]
+            let a = SIMD2<Float>(q0.0, q0.1) * R, b = SIMD2<Float>(q1.0, q1.1) * R
+            let ra = simd_length(a) / R, rb = simd_length(b) / R
+            buf.tri(o, vtx(a.x, a.y, thick, ra, 0, lf), vtx(b.x, b.y, thick, rb, 0, lf), mat: Mat.spark, oid: oid)
+            // its edge, seen when the spark is turned a little away
+            let e = norm(simd_cross(V3(b.x - a.x, b.y - a.y, 0), V3(0, 0, 1)))
+            let ew = sparkPoint(V3(e.x, e.y, 0)) - sparkPoint(.zero)
+            let le = 0.25 + 0.45 * max(0, simd_dot(norm(ew), lightDir))
+            let a0 = vtx(a.x, a.y, thick, ra, 0, le), b0 = vtx(b.x, b.y, thick, rb, 0, le)
+            let a1 = vtx(a.x, a.y, -thick, ra, 0, le), b1 = vtx(b.x, b.y, -thick, rb, 0, le)
+            buf.tri(a0, b0, b1, mat: Mat.spark, oid: oid)
+            buf.tri(a0, b1, a1, mat: Mat.spark, oid: oid)
         }
     }
 
@@ -2587,9 +2687,25 @@ final class Workshop: Habitat {
                 buf.color[i] = glass * (0.35 + 0.5 * l)
             }
             return true
-        case Mat.lamp:
-            buf.glyph[i] = ch("@")
-            buf.color[i] = rgb(255, 244, 180)
+        case Mat.flood:
+            // fades in at dusk and out at dawn
+            let l = buf.lum[i]
+            let e = buf.rim(c, r)
+            if buf.oid[i] == Workshop.floodOid {
+                buf.glyph[i] = ch("|")
+                buf.color[i] = rgb(176, 182, 198) * ((0.55 + 0.35 * l) * dark)
+            } else {
+                // the lamp: bright where it faces this way
+                buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: true) : (l > 0.5 ? ch("@") : ch("#"))
+                buf.color[i] = lerp(deskTint * 0.5, rgb(255, 246, 200), l) * dark
+            }
+            return true
+        case Mat.clock:
+            let e = buf.rim(c, r)
+            // solid blocks, pale against the water: easy to read from across the room
+            _ = e
+            buf.glyph[i] = ch("#")
+            buf.color[i] = rgb(240, 232, 222) * 0.5
             return true
         case Mat.screen:
             let id = buf.oid[i]
@@ -2621,42 +2737,46 @@ final class Workshop: Habitat {
             }
         }
         guard dark > 0.01 else { return }
-        // at night everything is dimmer but the screens, and the beam of the headlamp
+        // at night everything is a little dimmer, but the screens, the floodlights and what they light
         for i in 0..<buf.count {
             let m = buf.mat[i]
-            if m == Mat.screen || m == Mat.lamp || m == Mat.pearl { continue }
-            // the spark keeps a little more of its light
-            buf.color[i] *= 1 - (m == Mat.spark ? 0.15 : 0.32) * dark
+            if m == Mat.screen || m == Mat.flood || m == Mat.pearl { continue }
+            // the spark keeps nearly all its light
+            buf.color[i] *= 1 - (m == Mat.spark ? 0.08 : 0.22) * dark
         }
-        guard let o = owl, o.lamp else { return }
-        let (from, dir) = o.lampBeam
-        let a = cam.project(from), b = cam.project(from + dir * (0.5 * o.s))
-        guard a.z > 0.6, b.z > 0.6 else { return }
-        // in cells, with a cell twice as tall as it is wide
-        let vx = b.x - a.x, vy = (b.y - a.y) * 2
-        let len2 = max(vx * vx + vy * vy, 1e-3)
-        let warm = rgb(255, 226, 150)
-        let x0 = max(Int(min(a.x, b.x)) - 8, 0), x1 = min(Int(max(a.x, b.x)) + 8, cols - 1)
-        let y0 = max(Int(min(a.y, b.y)) - 4, 0), y1 = min(Int(max(a.y, b.y)) + 4, rows - 1)
-        guard x0 <= x1, y0 <= y1 else { return }
-        for y in y0...y1 {
-            for x in x0...x1 {
-                let wx = Float(x) + 0.5 - a.x, wy = (Float(y) + 0.5 - a.y) * 2
-                let along = wx * vx + wy * vy
-                if along <= 0 { continue }
-                let tt = min(along / len2, 1)
-                let px = wx - vx * tt, py = wy - vy * tt
-                let dist = (px * px + py * py).squareRoot()
-                let width = 0.8 + tt * 6
-                if dist >= width { continue }
-                let k = (1 - dist / width) * (1 - 0.55 * tt) * dark
-                let i = y * cols + x
-                buf.color[i] = buf.color[i] * (1 + 2.6 * k)
-                backdrop[i] += warm * (0.14 * k)
-                // specks drifting in the light
-                if buf.glyph[i] == 0 && hash01(x * 3 + Int(t * 2), y * 5) < 0.3 * k {
-                    buf.glyph[i] = ch(".")
-                    buf.color[i] = warm * (0.6 * k)
+        guard let desk = owlDesk else { return }
+        let warm = rgb(255, 232, 170)
+        for f in floods(desk) {
+            let a = cam.project(f.head), b = cam.project(f.at)
+            guard a.z > 0.6, b.z > 0.6 else { continue }
+            // a cone of light from the lamp down to the desk, in cells (a cell is twice as tall as wide)
+            let vx = b.x - a.x, vy = (b.y - a.y) * 2
+            let len2 = max(vx * vx + vy * vy, 1e-3)
+            let len = len2.squareRoot()
+            let spread = len * 0.32 + 3
+            let x0 = max(Int(min(a.x, b.x) - spread) - 2, 0), x1 = min(Int(max(a.x, b.x) + spread) + 2, cols - 1)
+            let y0 = max(Int(min(a.y, b.y) - spread / 2) - 2, 0), y1 = min(Int(max(a.y, b.y) + spread / 2) + 2, rows - 1)
+            guard x0 <= x1, y0 <= y1 else { continue }
+            for y in y0...y1 {
+                for x in x0...x1 {
+                    let wx = Float(x) + 0.5 - a.x, wy = (Float(y) + 0.5 - a.y) * 2
+                    let along = wx * vx + wy * vy
+                    if along <= 0 { continue }
+                    let tt = along / len2
+                    if tt > 1.25 { continue }
+                    let px = wx - vx * tt, py = wy - vy * tt
+                    let dist = (px * px + py * py).squareRoot()
+                    let width = 0.6 + min(tt, 1) * spread
+                    if dist >= width { continue }
+                    let k = (1 - dist / width) * (1 - 0.35 * min(tt, 1)) * smooth(1.25, 0.95, tt) * dark
+                    let i = y * cols + x
+                    buf.color[i] = buf.color[i] * (1 + 1.4 * k)
+                    backdrop[i] += warm * (0.09 * k)
+                    // specks drifting in the light
+                    if buf.glyph[i] == 0 && hash01(x * 3 + Int(t * 2), y * 5) < 0.22 * k {
+                        buf.glyph[i] = ch(".")
+                        buf.color[i] = warm * (0.55 * k)
+                    }
                 }
             }
         }
