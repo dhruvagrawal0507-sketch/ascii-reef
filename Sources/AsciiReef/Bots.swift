@@ -2789,9 +2789,12 @@ final class Workshop: Habitat {
             let vx = b.x - a.x, vy = (b.y - a.y) * 2
             let len2 = max(vx * vx + vy * vy, 1e-3)
             let len = len2.squareRoot()
-            let spread = len * 0.32 + 3
-            let x0 = max(Int(min(a.x, b.x) - spread) - 2, 0), x1 = min(Int(max(a.x, b.x) + spread) + 2, cols - 1)
-            let y0 = max(Int(min(a.y, b.y) - spread / 2) - 2, 0), y1 = min(Int(max(a.y, b.y) + spread / 2) + 2, rows - 1)
+            // a floodlight, not a torch: a wide wash that spreads past the desk onto the sand around it
+            let spread = len * 0.85 + 6
+            // the light reaches 1.6 of the way to the desk and is at most this wide: the box that holds it
+            let e = a + (b - a) * 1.6, pad = 1.5 + 1.3 * spread
+            let x0 = max(Int(min(a.x, e.x) - pad) - 1, 0), x1 = min(Int(max(a.x, e.x) + pad) + 1, cols - 1)
+            let y0 = max(Int(min(a.y, e.y) - pad / 2) - 1, 0), y1 = min(Int(max(a.y, e.y) + pad / 2) + 1, rows - 1)
             guard x0 <= x1, y0 <= y1 else { continue }
             for y in y0...y1 {
                 for x in x0...x1 {
@@ -2799,15 +2802,17 @@ final class Workshop: Habitat {
                     let along = wx * vx + wy * vy
                     if along <= 0 { continue }
                     let tt = along / len2
-                    if tt > 1.25 { continue }
+                    if tt > 1.6 { continue }
                     let px = wx - vx * tt, py = wy - vy * tt
                     let dist = (px * px + py * py).squareRoot()
-                    let width = 0.6 + min(tt, 1) * spread
+                    let width = 1.5 + min(tt, 1.3) * spread
                     if dist >= width { continue }
-                    let k = (1 - dist / width) * (1 - 0.35 * min(tt, 1)) * smooth(1.25, 0.95, tt) * dark
+                    let edge = 1 - dist / width
+                    let k = edge.squareRoot() * (1 - 0.3 * min(tt, 1)) * smooth(1.6, 1.0, tt) * dark
                     let i = y * cols + x
-                    buf.color[i] = buf.color[i] * (1 + 1.8 * k)
-                    backdrop[i] += warm * (0.16 * k)
+                    // lit, but not so hard that the bots' orange washes out to white
+                    buf.color[i] = buf.color[i] * (1 + 0.7 * k)
+                    backdrop[i] += warm * (0.14 * k)
                     // specks drifting in the light
                     if buf.glyph[i] == 0 && hash01(x * 3 + Int(t * 2), y * 5) < 0.22 * k {
                         buf.glyph[i] = ch(".")
