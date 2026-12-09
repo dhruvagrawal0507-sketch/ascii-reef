@@ -993,7 +993,7 @@ final class Bot {
 
     private func pick(_ rng: inout RNG, _ place: Workshop) -> Task {
         // the one up at night works on under the floodlights, and stays on its own side
-        if place.owl === self, let desk = place.owlDesk {
+        if place.owl === self, let desk = place.litDesk {
             if rng.uni() < 0.75 && (desk.user == nil || desk.user === self) { desk.user = self; return .goType(desk) }
             if rng.uni() < 0.5 { return .look(rng.range(2, 4)) }
             let a = rng.range(0, TAU)
@@ -1383,7 +1383,8 @@ final class Workshop: Habitat {
     /// the one that stays up at night
     private(set) var owl: Bot?
     /// the computer it works at, with the floodlights on it
-    private(set) var owlDesk: Terminal?
+    private(set) var litDesk: Terminal?
+    private var lightsOn = false
     private var pileAt = V3.zero
 
     // the clock, big, behind the spark
@@ -1650,12 +1651,29 @@ final class Workshop: Habitat {
         return Float(d.hour ?? 12) + Float(d.minute ?? 0) / 60
     }
 
-    private static func part(_ h: Float) -> DayPart {
-        if h >= 22 || h < 6 { return .night }
+    /// Bedtime is midnight; they are up again at dawn (the sun 6° below the horizon), worked out for today.
+    private func part(_ h: Float) -> DayPart {
+        if h < Workshop.darkHours(Date()).dawn { return .night }
         if h < 10 { return .morning }
         if h >= 12 && h < 18 { return .afternoon }
         if h >= 18 { return .evening }
         return .day
+    }
+
+    /// Dawn and dusk today, in local hours.
+    // shortcut: assumes the Mac sits on its time zone's middle meridian at 23°N (right for India, off by up to an hour elsewhere); read the Mac's location if others use this.
+    static func darkHours(_ date: Date) -> (dawn: Float, dusk: Float) {
+        let day = Float(Calendar.current.ordinality(of: .day, in: .year, for: date) ?? 1)
+        let rad = Float.pi / 180
+        let decl = -23.44 * rad * cos(2 * Float.pi / 365 * (day + 10))
+        let b = 2 * Float.pi * (day - 81) / 364
+        let eot = 9.87 * sin(2 * b) - 7.53 * cos(b) - 1.5 * sin(b)  // minutes the sun runs ahead of the clock
+        let dst = Float(TimeZone.current.daylightSavingTimeOffset(for: date)) / 3600
+        let noon = 12 + dst - eot / 60
+        let lat = 23 * rad
+        let cosH = (sin(-6 * rad) - sin(lat) * sin(decl)) / (cos(lat) * cos(decl))
+        let half = acos(clampf(cosH, -1, 1)) / rad / 15
+        return (noon - half, noon + half)
     }
 
     /// A place on the sand, `xf` of the way across the picture from the middle at depth `z`.
@@ -1666,9 +1684,8 @@ final class Workshop: Habitat {
 
     /// Night falls: one stays up working under floodlights on one side; the rest sleep in a heap on the other.
     private func nightFalls(_ rng: inout RNG, atOnce: Bool) {
-        // the computer furthest to one side is where the work goes on
-        let desk = terminals.max { abs($0.pos.x) < abs($1.pos.x) }!
-        owlDesk = desk
+        let desk = litDesk ?? floodDesk()
+        litDesk = desk
         let up = desk.user ?? bots.min { simd_length($0.pos - desk.spot) < simd_length($1.pos - desk.spot) }!
         owl = up
         for b in bots { b.dropAll(place: self) }
@@ -1710,15 +1727,23 @@ final class Workshop: Habitat {
         }
     }
 
+    /// The computer furthest from the kelp: the floodlights go there, and the night owl works at it.
+    private func floodDesk() -> Terminal {
+        let away: Float = kelpAt.x > 0 ? -1 : 1
+        return terminals.max { $0.pos.x * away < $1.pos.x * away }!
+    }
+
     /// The two floodlights: where each pole stands, where its lamp is, and what it shines on.
     func floods(_ desk: Terminal) -> [(foot: V3, head: V3, at: V3)] {
         let u = Workshop.unit
         let target = (desk.pos + desk.spot) * 0.5 + V3(0, 0.1 * u, 0)
         var out: [(V3, V3, V3)] = []
-        // both on the outer side of the desk, away from the spark, one in front of it and one behind
+        // one out to the side in front, one just behind the desk: apart on screen, both clear of the spark and in view
         let outer: Float = desk.pos.x >= 0 ? 1 : -1
-        for (base, dx, dz) in [(desk.spot, Float(0.5), Float(0.2)), (desk.pos, 0.38, -0.4)] {
+        for (base, dx, dz) in [(desk.spot, Float(0.4), Float(0.3)), (desk.pos, -0.15, -0.5)] {
             var foot = base + V3(outer * dx * u, 0, dz * u)
+            let half = visW * 0.5 * (cam.pos.z - foot.z) / cam.pos.z - 0.3
+            foot.x = clampf(foot.x, -half, half)
             foot.y = seabed.height(foot.x, foot.z)
             out.append((foot, foot + V3(0, 0.78 * u, 0), target))
         }
@@ -1827,30 +1852,40 @@ final class Workshop: Habitat {
         b.pos.z = clampf(b.pos.z, -0.7, zFront - 0.4)
     }
 
+    /// Dark outside: from dusk to dawn. The floodlights are on and the water dims, whether or not they are in bed.
+    private func isDark(_ h: Float) -> Bool {
+        let (dawn, dusk) = Workshop.darkHours(Date())
+        return h >= dusk || h < dawn
+    }
+
     func step(dt: Float, t: Float, rng: inout RNG) {
-        // what time it is: at night one stays up and the rest sleep; in the morning they come in
+        // what time it is: after midnight one stays up and the rest sleep; in the morning they come in
         if !started {
             started = true
-            dayPart = Workshop.part(hourNow(t))
+            dayPart = part(hourNow(t))
+            lightsOn = isDark(hourNow(t))
             if dayPart == .night {
                 nightFalls(&rng, atOnce: true)
-                dark = 1
             } else if dayPart == .morning {
                 arrive(&rng)
             }
+            if lightsOn { dark = 1 }
         }
         nextClock -= dt
         if nextClock <= 0 {
             nextClock = 10
-            let now = Workshop.part(hourNow(t))
+            let now = part(hourNow(t))
+            lightsOn = isDark(hourNow(t))
             if now != dayPart {
                 if now == .night { nightFalls(&rng, atOnce: false) } else if dayPart == .night { dayBreaks(&rng) }
                 dayPart = now
             }
         }
         let night = dayPart == .night
-        dark += ((night ? 1 : 0) - dark) * min(1, dt * 0.2)
-        if !night && dark < 0.02 { owlDesk = nil }
+        // the floodlights go up at dusk, at the desk where the night owl will work after midnight
+        if lightsOn && litDesk == nil { litDesk = floodDesk() }
+        dark += ((lightsOn ? 1 : 0) - dark) * min(1, dt * 0.2)
+        if !lightsOn && dark < 0.02 { litDesk = nil }
         // the time on the clock, as the Mac shows it: 12 or 24 hours
         nextTick -= dt
         if nextTick <= 0 {
@@ -2150,6 +2185,9 @@ final class Workshop: Habitat {
 
     func current(_ t: Float) -> V3 { V3(0.008 + 0.005 * sin(t * 0.2), 0, 0) }
 
+    /// The reef's deep blue, a shade lighter, so the scene never reads as black.
+    var water: (top: V3, deep: V3) { (V3(0.028, 0.045, 0.085), V3(0.007, 0.011, 0.021)) }
+
     func look(_ t: Float) {
         cam.pos.x = 0.2 * sin(t * 0.045)
         cam.pos.y = 0.45 + 0.03 * sin(t * 0.037)
@@ -2161,7 +2199,7 @@ final class Workshop: Habitat {
         drawSeabed(buf)
         drawClock(buf)
         drawSpark(buf, t)
-        if let desk = owlDesk, dark > 0.03 { drawFloods(buf, desk) }
+        if let desk = litDesk, dark > 0.03 { drawFloods(buf, desk) }
         kelp.draw(buf, cam, lamp: topY, time: t)
         for term in terminals { term.draw(buf, cam) }
         drawGarden(buf, t)
@@ -2695,17 +2733,15 @@ final class Workshop: Habitat {
                 buf.glyph[i] = ch("|")
                 buf.color[i] = rgb(176, 182, 198) * ((0.55 + 0.35 * l) * dark)
             } else {
-                // the lamp: bright where it faces this way
+                // the lamp: lit up warm, brightest where it faces this way
                 buf.glyph[i] = e.edge ? rimGlyph(e.gx, e.gy, round: true) : (l > 0.5 ? ch("@") : ch("#"))
-                buf.color[i] = lerp(deskTint * 0.5, rgb(255, 246, 200), l) * dark
+                buf.color[i] = lerp(rgb(255, 220, 150), rgb(255, 250, 220), l) * dark
             }
             return true
         case Mat.clock:
-            let e = buf.rim(c, r)
-            // solid blocks, pale against the water: easy to read from across the room
-            _ = e
+            // solid blocks, lit as bright as the floodlamps: easy to read from across the room
             buf.glyph[i] = ch("#")
-            buf.color[i] = rgb(240, 232, 222) * 0.5
+            buf.color[i] = rgb(255, 246, 214)
             return true
         case Mat.screen:
             let id = buf.oid[i]
@@ -2740,11 +2776,11 @@ final class Workshop: Habitat {
         // at night everything is a little dimmer, but the screens, the floodlights and what they light
         for i in 0..<buf.count {
             let m = buf.mat[i]
-            if m == Mat.screen || m == Mat.flood || m == Mat.pearl { continue }
-            // the spark keeps nearly all its light
-            buf.color[i] *= 1 - (m == Mat.spark ? 0.08 : 0.22) * dark
+            if m == Mat.screen || m == Mat.flood || m == Mat.pearl || m == Mat.clock { continue }
+            // the spark keeps all its light
+            buf.color[i] *= 1 - (m == Mat.spark ? 0 : 0.12) * dark
         }
-        guard let desk = owlDesk else { return }
+        guard let desk = litDesk else { return }
         let warm = rgb(255, 232, 170)
         for f in floods(desk) {
             let a = cam.project(f.head), b = cam.project(f.at)
@@ -2770,8 +2806,8 @@ final class Workshop: Habitat {
                     if dist >= width { continue }
                     let k = (1 - dist / width) * (1 - 0.35 * min(tt, 1)) * smooth(1.25, 0.95, tt) * dark
                     let i = y * cols + x
-                    buf.color[i] = buf.color[i] * (1 + 1.4 * k)
-                    backdrop[i] += warm * (0.09 * k)
+                    buf.color[i] = buf.color[i] * (1 + 1.8 * k)
+                    backdrop[i] += warm * (0.16 * k)
                     // specks drifting in the light
                     if buf.glyph[i] == 0 && hash01(x * 3 + Int(t * 2), y * 5) < 0.22 * k {
                         buf.glyph[i] = ch(".")
