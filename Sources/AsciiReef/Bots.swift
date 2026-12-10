@@ -372,6 +372,14 @@ final class Bot {
         }
     }
 
+    /// on its way to somewhere
+    var onItsWay: Bool {
+        switch task {
+        case .goType, .goHelp, .toKelp, .goBottle, .deliver, .goSleep, .goGarden, .wander, .fetch, .gather, .meet: return true
+        default: return false
+        }
+    }
+
     /// out of sight, or walking in: it may be outside the picture
     var arriving: Bool {
         switch task { case .offstage, .enter: return true; default: return false }
@@ -596,7 +604,7 @@ final class Bot {
             left -= dt
             wantCheer = 1
             lookTo = SIMD2(0, 0.8)
-            if hop <= 0 && hopV <= 0 && left > 1.2 { hopV = 0.18 * s }
+            if hop <= 0 && hopV <= 0 && left > 1.2 { hopV = 0.16 * s }
             task = left <= 0 ? .look(rng.range(1, 2.5)) : .cheer(left)
         case .turn(let to):
             turnTo = to
@@ -762,7 +770,8 @@ final class Bot {
             slow = 0.55
             lookTo = SIMD2(0.25 * sin(clock * 1.3), -0.65)
             (speed, turnTo) = head(to: to, dt: dt, near: 0.05)
-            if speed < 0 {
+            // time's up: it finds the clam where it is, whether or not it got to the spot
+            if speed < 0 || left <= 0 {
                 speed = 0
                 if left <= 0 {
                     task = .found
@@ -824,7 +833,7 @@ final class Bot {
                 task = .read(left)
             }
         case .toKelp(let to):
-            (speed, turnTo) = head(to: to, dt: dt, near: 0.05)
+            (speed, turnTo) = head(to: to, dt: dt, near: 0.12)
             if speed < 0 {
                 speed = 0
                 task = .tangled(rng.range(8, 9.5))
@@ -887,7 +896,8 @@ final class Bot {
         if load != nil { wantCheer = 0; wantType = 0 }
         speed *= slow
         // a long time walking and not there yet: something is in the way, so it does without
-        walking = speed > 0 ? walking + dt : 0
+        // counted while it is on its way somewhere, turning or stepping: stuck turning back and forth counts too
+        walking = onItsWay ? walking + dt : 0
         if walking > 35 {
             walking = 0
             giveUp(&rng)
@@ -926,7 +936,7 @@ final class Bot {
 
         // a hop when cheering: a little jump and down again
         if hopV != 0 || hop > 0 {
-            hopV -= 0.5 * s * dt   // in water: a slow fall
+            hopV -= 0.25 * s * dt   // in water: a slow rise and a slow, floating fall
             hop += hopV * dt
             if hop <= 0 { hop = 0; hopV = 0 }
         }
@@ -986,6 +996,8 @@ final class Bot {
         if dist < near { return (-1, nil) }
         let want = atan2(d.x, d.z)
         let off = abs(wrapAngle(want - yaw))
+        // as good as there, but past it: it does not turn round to walk the last step (it would circle the spot)
+        if dist < max(near * 2.5, 0.08) && off > 0.6 { return (-1, nil) }
         // far off its way: it turns on the spot first
         if off > 0.6 { return (0, want) }
         return (0.11 * s * min(1, dist / 0.12 + 0.3) * (1 - off), want)
@@ -1549,9 +1561,18 @@ final class Workshop: Habitat {
         clockPix = (landscape ? 0.2 : 0.11) * visH * kc / 7
         gardenAt = landscape ? spot(0.3, 1.25) : spot(0.22, 1.2)
         kelp = Kelp(on: seabed)
-        let kelpSide: Float = rng.uni() < 0.5 ? -1 : 1
-        kelpAt = landscape ? spot(0.41 * kelpSide, 0.1) : spot(0.36 * kelpSide, 0.2)
-        kelpSpot = kelpAt + V3(-kelpSide * 0.24, 0, 0.12)
+        // the kelp goes on the side where no desk stands in the way of the spot a bot walks into it from
+        let desks = terminals.map(\.pos), wide = landscape
+        func kelpOn(_ side: Float) -> (at: V3, spot: V3, room: Float) {
+            let at = wide ? spot(0.41 * side, 0.1) : spot(0.36 * side, 0.2)
+            let sp = at + V3(-side * 0.24, 0, 0.12)
+            return (at, sp, desks.map { simd_length(V3($0.x - sp.x, 0, $0.z - sp.z)) }.min() ?? 9)
+        }
+        let first: Float = rng.uni() < 0.5 ? -1 : 1
+        var kl = kelpOn(first)
+        if kl.room < 0.5 { let o = kelpOn(-first); if o.room > kl.room { kl = o } }
+        kelpAt = kl.at
+        kelpSpot = kl.spot
         kelpSpot.y = sb.height(kelpSpot.x, kelpSpot.z)
         for k in 0..<3 {
             let a = Float(k) * 2.1 + rng.range(0, 0.5), r = rng.range(0.03, 0.09)
@@ -1850,6 +1871,8 @@ final class Workshop: Habitat {
     /// Bots do not walk through each other or through the desks.
     func keepClear(_ b: Bot) {
         if b.arriving { return }
+        // the one heading into the kelp is not pushed back by whoever stands there: they make way for it instead
+        switch b.task { case .toKelp, .tangled: return; default: break }
         for o in bots where o !== b && !b.talks(to: o) && !o.arriving && !(owl != nil && (b === owl || o === owl)) {
             // one in front of another hides it, so depth counts for less than side to side
             let d = V3(b.pos.x - o.pos.x, 0, (b.pos.z - o.pos.z) * 0.45)
@@ -2000,6 +2023,17 @@ final class Workshop: Habitat {
         }
         for b in bots { b.update(dt: dt, t: t, rng: &rng, place: self) }
         for term in terminals { term.step(dt) }
+        // a helper that never came (it gave up on the way, or was called off): banging on it works in the end
+        for term in terminals where term.broken && !fixAlone.contains(where: { $0.0 === term }) {
+            var helping = false
+            if let h = term.helper {
+                switch h.task {
+                case .goHelp(let x), .help(let x): helping = x === term
+                default: break
+                }
+            }
+            if !helping { term.helper = nil; fixAlone.append((term, 6)) }
+        }
         for k in fixAlone.indices.reversed() {
             fixAlone[k].1 -= dt
             if fixAlone[k].1 <= 0 { fixAlone[k].0.broken = false; fixAlone.remove(at: k) }
@@ -2038,8 +2072,8 @@ final class Workshop: Habitat {
         } else if !night {
             nextChase -= dt
             if nextChase <= 0 {
-                nextChase = rng.range(60, 120)
                 let f = free()
+                nextChase = f.isEmpty ? 5 : rng.range(60, 120)
                 if !f.isEmpty {
                     let b = f[rng.int(f.count)]
                     big = BigBubble(p: b.tankTop, chaser: b, heading: b.yaw + .pi + rng.range(-1, 1), fallAt: rng.range(6, 9))
@@ -2053,8 +2087,9 @@ final class Workshop: Habitat {
         } else if !night {
             nextClam -= dt
             if nextClam <= 0 {
-                nextClam = rng.range(240, 420)
                 let f = free()
+                // nobody free right now: try again in a few seconds
+                nextClam = f.isEmpty ? 5 : rng.range(240, 420)
                 if !f.isEmpty {
                     let b = f[rng.int(f.count)]
                     hunt = Hunt(finder: b)
@@ -2082,9 +2117,11 @@ final class Workshop: Habitat {
         if !night && !caught {
             nextKelp -= dt
             if nextKelp <= 0 {
-                nextKelp = rng.range(180, 300)
                 if let b = free().min(by: { simd_length($0.pos - kelpSpot) < simd_length($1.pos - kelpSpot) }) {
                     b.task = .toKelp(kelpSpot)
+                    nextKelp = rng.range(180, 300)
+                } else {
+                    nextKelp = 5
                 }
             }
         }
