@@ -1467,9 +1467,11 @@ final class Workshop: Habitat {
     private var clockText = ""
     private var nextTick: Float = 0
     private let clockZ: Float = -1.7
-    /// one point a second for the graph under the time: how busy they are at their computers
-    private var trace: [Float] = []
-    private var busy: Float = 0.3
+    /// the graph under the time, as a trader's chart: a price that moves every moment, one candle a second
+    /// (open, high, low, close), the price leaning towards how many of them are at their computers
+    private struct Candle { var o, h, l, c: Float }
+    private var price: Float = 0.5
+    private var candles = [Candle(o: 0.5, h: 0.5, l: 0.5, c: 0.5)]
     private var nextCheck: Float = 50
     /// where the screen is in cells this frame: its glass, from the top left
     private var glass = (x: 0, y: 0, w: 0, h: 0)
@@ -1977,17 +1979,19 @@ final class Workshop: Habitat {
         if !lightsOn && dark < 0.02 { litDesk = nil }
         // the time on the clock, as the Mac shows it: 12 or 24 hours
         nextTick -= dt
+        let typing = Float(bots.filter { if case .type = $0.task { return true } else { return false } }.count)
+        price += (0.3 + 0.5 * typing / Float(max(bots.count, 1)) - price) * 1.5 * dt + rng.range(-1, 1) * 0.35 * dt.squareRoot()
+        candles[candles.count - 1].h = max(candles[candles.count - 1].h, price)
+        candles[candles.count - 1].l = min(candles[candles.count - 1].l, price)
+        candles[candles.count - 1].c = price
         if nextTick <= 0 {
             nextTick = 1
+            candles.append(Candle(o: price, h: price, l: price, c: price))
+            if candles.count > 200 { candles.removeFirst(candles.count - 200) }
             let f = DateFormatter()
             let twelve = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: Locale.current)?.contains("a") ?? true
             f.dateFormat = twelve ? "h:mm" : "HH:mm"
             clockText = f.string(from: Date())
-            // the graph: how many of them are typing, smoothed, with a little wobble so it is never flat
-            let typing = Float(bots.filter { if case .type = $0.task { return true } else { return false } }.count)
-            busy += (typing / Float(max(bots.count, 1)) - busy) * 0.18
-            trace.append(busy + 0.05 * sin(t * 0.31) + 0.03 * sin(t * 1.3) + rng.range(-0.015, 0.015))
-            if trace.count > 400 { trace.removeFirst(trace.count - 400) }
         }
         // on battery, one of them goes off to see to the sea grass
         nextPower -= dt
@@ -2559,7 +2563,7 @@ final class Workshop: Habitat {
         // a square of a figure is a whole number of rows, so the figures stay sharp
         let pr = max(1, Int((Float(rows) * 0.105 / 7).rounded()))
         let pc = max(1, Int((Float(pr) * grid.cellAspect).rounded()))
-        let graphH = cfg.graph ? 3 * pr : 0
+        let graphH = cfg.graph ? 6 * pr : 0
         // room for "88:88" and a margin each side
         let gw = 31 * pc
         let gh = (cfg.readouts ? 2 : 1) + 7 * pr + (cfg.graph ? 1 + graphH : 0) + 1
@@ -2628,25 +2632,21 @@ final class Workshop: Habitat {
         }
         y += 7 * pr + 1
         guard cfg.graph else { return }
-        // the graph: one point a second, the newest on the right, on a faint grid
+        // the chart: a candle a second, the newest on the right and still moving, on a faint grid
         let w = gw - 4
         for k in 0..<w {
             for row in 0..<graphH where k % 4 == 0 || row == graphH - 1 { put(gx + 2 + k, y + row, ch("."), orange * 0.18) }
         }
-        // it fits itself to what is in view, as a scope would
-        let shown = trace.suffix(w)
-        let lo = shown.min() ?? 0, hi = max(shown.max() ?? 1, lo + 0.25)
-        var last: Int?
-        for k in 0..<w {
-            let n = trace.count - w + k
-            guard n >= 0 else { continue }
-            let at = (1 - (trace[n] - lo) / (hi - lo) * 0.9 - 0.05) * Float(graphH) - 0.001
-            let row = min(max(Int(at), 0), graphH - 1), part = at - Float(row)
-            if let p = last, abs(p - row) > 1 {
-                for rr in (min(p, row) + 1)..<max(p, row) { put(gx + 2 + k, y + rr, ch("|"), orange * 0.6) }
-            }
-            put(gx + 2 + k, y + row, ch(part < 0.33 ? "'" : (part < 0.66 ? "-" : "_")), orange * 0.85)
-            last = row
+        // it fits itself to the candles in view
+        let shown = candles.suffix(w / 2)
+        let lo = shown.map(\.l).min() ?? 0, hi = max(shown.map(\.h).max() ?? 1, lo + 0.1)
+        func row(_ v: Float) -> Int { min(max(Int((hi - v) / (hi - lo) * Float(graphH - 1) + 0.5), 0), graphH - 1) }
+        for (k, c) in shown.enumerated() {
+            let x = gx + 2 + w - 2 * (shown.count - k)
+            let tint = c.c >= c.o ? rgb(90, 235, 120) : rgb(255, 85, 70)
+            for rr in row(c.h)...row(c.l) { put(x, y + rr, ch("|"), tint * 0.75) }
+            let top = row(max(c.o, c.c)), bottom = row(min(c.o, c.c))
+            for rr in top...bottom { put(x, y + rr, top == bottom ? ch("+") : ch("#"), tint) }
         }
     }
 
