@@ -697,7 +697,7 @@ final class Bot {
             task = left <= 0 ? .look(rng.range(1, 2)) : .notice(at, left)
         case .follow(var left):
             left -= dt
-            if let fish = place.visitor {
+            if let fish = place.visitor, place.fishInView {
                 let d = fish.pos - V3(pos.x, bodyY, pos.z)
                 turnTo = atan2(d.x, d.z)
                 lookTo = SIMD2(clampf(simd_dot(d, right) * 1.5, -1, 1), clampf(d.y * 1.6, -0.5, 1))
@@ -873,6 +873,15 @@ final class Bot {
                 task = .wander(place.somewhere(&rng, from: self))
             }
         }
+        }
+        // a fish going by: the ones typing or walking turn their heads to watch it
+        if awe <= 0, let fish = place.visitor, place.fishInView {
+            switch task {
+            case .type, .goType, .wander, .fetch:
+                let d = fish.pos - V3(pos.x, bodyY, pos.z)
+                lookTo = SIMD2(clampf(simd_dot(d, right) * 1.5, -1, 1), clampf(d.y * 1.6, -0.5, 1))
+            default: break
+            }
         }
         // with its arms full it walks, but does not type or throw its hands up
         if load != nil { wantCheer = 0; wantType = 0 }
@@ -1171,10 +1180,13 @@ final class Bot {
         for side in [Float(1), -1] {
             let rs = r * side
             let shoulder = c + rs * (w + 0.008 * s) + up * (0.028 * s) + f * (0.01 * s)
-            // hanging at its sides, elbows a little bent, swinging as it walks
+            // hanging at its sides, elbows bent, swinging as it walks; the forearm swings a beat behind the upper arm,
+            // and standing still the elbows drift on their own, so the joint is always seen to work
             let swing = stride * sin(clock * 7.5 + (side > 0 ? 0 : .pi))
-            var ua = norm(rs * 0.3 + up * -1 + f * (0.08 + 0.4 * swing))
-            var fa = norm(rs * 0.05 + up * -0.6 + f * (0.75 + 0.35 * swing))
+            let lag = stride * sin(clock * 7.5 + (side > 0 ? 0 : .pi) - 0.9)
+            let drift = (1 - stride) * sin(clock * 0.8 + ph + side * 1.9)
+            var ua = norm(rs * (0.3 + 0.1 * drift) + up * -1 + f * (0.08 + 0.45 * swing))
+            var fa = norm(rs * (0.05 - 0.15 * drift) + up * (-0.55 + 0.3 * drift) + f * (0.8 + 0.6 * lag))
             func pose(_ k: Float, _ a: V3, _ b: V3) {
                 guard k > 0.002 else { return }
                 ua = norm(lerp(ua, norm(a), k))
@@ -1221,14 +1233,15 @@ final class Bot {
                 // the other hand holds the blade being cut
                 pose(snipping, rs * 0.2 + up * -0.6 + f * 0.7, rs * -0.25 + up * -0.9 + f * 0.5)
             }
-            let upper: Float = 0.052 * s, fore: Float = 0.05 * s
+            // long enough, and the forearm thin enough, that the bend at the elbow shows in characters
+            let upper: Float = 0.074 * s, fore: Float = 0.07 * s
             let elbow = shoulder + ua * upper
             let hand = elbow + fa * fore
             let k: UInt16 = side > 0 ? 0 : 1
-            beam(buf, cam, shoulder, elbow, 0.044 * s, side: f, mat: Mat.bot, oid: oid + 6 + k)
+            beam(buf, cam, shoulder, elbow, 0.046 * s, side: f, mat: Mat.bot, oid: oid + 6 + k)
             // the elbow: a round knuckle where the two meet
-            box(buf, cam, elbow, r * (0.02 * s), up * (0.02 * s), f * (0.02 * s), mat: Mat.bot, oid: oid + 6 + k)
-            beam(buf, cam, elbow, hand, 0.032 * s, side: f, mat: Mat.bot, oid: oid + 12 + k)
+            box(buf, cam, elbow, r * (0.025 * s), up * (0.025 * s), f * (0.025 * s), mat: Mat.bot, oid: oid + 6 + k)
+            beam(buf, cam, elbow, hand, 0.026 * s, side: f, mat: Mat.bot, oid: oid + 12 + k)
             // a mitten of a hand at its end
             box(buf, cam, hand + fa * (0.012 * s), r * (0.03 * s), up * (0.03 * s), f * (0.028 * s), mat: Mat.bot, oid: oid + 8 + k)
             hands.append(hand + fa * (0.012 * s))
@@ -1367,6 +1380,12 @@ final class Workshop: Habitat {
     private var nextFish: Float = 45
     private var fishY: Float = 0.7
     private(set) var visitor: Fish?
+    private var fishSeen = false
+    /// the fish is inside the picture, not still out at the side
+    var fishInView: Bool {
+        guard let f = visitor else { return false }
+        return abs(f.pos.x) < visW * 0.5 * (cam.pos.z - f.pos.z) / cam.pos.z - 0.1
+    }
     private var crates: [Crate] = []
     /// the middle of the spark, where they look when it glows
     var sparkMiddle: V3 { sparkAt }
@@ -1957,6 +1976,11 @@ final class Workshop: Habitat {
             fish.pos += fish.F * (0.32 * dt)
             fish.pos.y = fishY + 0.05 * sin(fish.phase * 0.12)
             if abs(fish.pos.x) > visW * 0.75 { visitor = nil }
+            // once it is in sight, the ones with nothing in hand turn round to watch it go by
+            if fishInView && !fishSeen {
+                fishSeen = true
+                for b in bots where b.idle && b.load == nil && b.awe <= 0 && rng.uni() < 0.7 { b.task = .follow(60) }
+            }
         } else {
             nextFish -= dt
             if nextFish <= 0 {
@@ -1971,8 +1995,7 @@ final class Workshop: Habitat {
                 fish.S = simd_cross(fish.F, fish.U)
                 fish.effort = 0.45
                 visitor = fish
-                // some of them turn to watch it go by
-                for b in bots where b.idle && b.load == nil && rng.uni() < 0.6 { b.task = .follow(rng.range(6, 10)) }
+                fishSeen = false
             }
         }
         for b in bots { b.update(dt: dt, t: t, rng: &rng, place: self) }
@@ -2185,8 +2208,8 @@ final class Workshop: Habitat {
 
     func current(_ t: Float) -> V3 { V3(0.008 + 0.005 * sin(t * 0.2), 0, 0) }
 
-    /// The reef's deep blue, a shade lighter, so the scene never reads as black.
-    var water: (top: V3, deep: V3) { (V3(0.028, 0.045, 0.085), V3(0.007, 0.011, 0.021)) }
+    /// The reef's deep blue, lighter, so the scene never reads as black.
+    var water: (top: V3, deep: V3) { (V3(0.036, 0.058, 0.11), V3(0.01, 0.016, 0.03)) }
 
     func look(_ t: Float) {
         cam.pos.x = 0.2 * sin(t * 0.045)
@@ -2757,6 +2780,8 @@ final class Workshop: Habitat {
     /// The screens light the water just in front of them a little.
     func finish(_ buf: CellBuffer, backdrop: inout [V3], t: Float) {
         let cols = grid.cols, rows = grid.rows
+        // the whole scene a stop brighter than the reef's colours: orange bots and sand read dim next to its white anemone
+        for i in 0..<buf.count { buf.color[i] *= 1.35 }
         for i in 0..<buf.count where buf.mat[i] == Mat.screen {
             backdrop[i] += V3(0.02, 0.06, 0.06) * (1 + dark)
         }
