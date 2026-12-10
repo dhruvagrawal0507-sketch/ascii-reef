@@ -596,7 +596,7 @@ final class Bot {
             left -= dt
             wantCheer = 1
             lookTo = SIMD2(0, 0.8)
-            if hop <= 0 && hopV <= 0 && left > 0.4 { hopV = 0.55 * s }
+            if hop <= 0 && hopV <= 0 && left > 1.2 { hopV = 0.18 * s }
             task = left <= 0 ? .look(rng.range(1, 2.5)) : .cheer(left)
         case .turn(let to):
             turnTo = to
@@ -666,7 +666,7 @@ final class Bot {
                 zeds.append(Zed(p: V3(pos.x, bodyY + Bot.halfH * s, pos.z) + fwd * (Bot.halfD * s) + right * (0.06 * s), age: 0))
             }
             // it wakes with a start and looks about
-            if left <= 0 { task = .look(rng.range(2, 3)); hopV = 0.3 * s } else { task = .sleep(left) }
+            if left <= 0 { task = .look(rng.range(2, 3)); hopV = 0.14 * s } else { task = .sleep(left) }
         case .fix(let term):
             turnTo = term.face
             lookTo = SIMD2(0.3 * sin(clock * 2), 0.1)
@@ -753,7 +753,7 @@ final class Bot {
                 if speed < 0 { speed = 0 }
                 speed *= 1.5
                 // little hops after it, arms up, when it is close
-                if far < 0.45 * s && hop <= 0 && hopV <= 0 && rng.uni() < dt * 1.6 { hopV = 0.55 * s }
+                if far < 0.45 * s && hop <= 0 && hopV <= 0 && rng.uni() < dt * 1.6 { hopV = 0.2 * s }
                 wantReach = hop > 0.005 * s || far < 0.3 * s ? 1 : 0.3
             }
         case .detect(let to, var left):
@@ -841,7 +841,7 @@ final class Bot {
             left -= dt * 1.2 * Float(pullers)
             if left <= 0 {
                 // free! a hop away from the kelp and a cheer
-                hopV = 0.6 * s
+                hopV = 0.2 * s
                 vel = norm(V3(pos.x - place.kelpAt.x, 0, pos.z - place.kelpAt.z), V3(1, 0, 0)) * (0.25 * s)
                 task = .cheer(rng.range(1.6, 2.2))
             } else {
@@ -926,7 +926,7 @@ final class Bot {
 
         // a hop when cheering: a little jump and down again
         if hopV != 0 || hop > 0 {
-            hopV -= 2.6 * s * dt
+            hopV -= 0.5 * s * dt   // in water: a slow fall
             hop += hopV * dt
             if hop <= 0 { hop = 0; hopV = 0 }
         }
@@ -1156,7 +1156,8 @@ final class Bot {
         // legs: from under the corners of the body to where each foot is
         for (i, foot) in feet.enumerated() {
             let hip = c - up * h + r * foot.home.x + f * foot.home.y
-            beam(buf, cam, hip, foot.at + V3(0, 0.004, 0), 0.034 * s, side: f, mat: Mat.bot, oid: oid + 2 + UInt16(i))
+            // in a jump the feet come up off the sand with the body: legs keep their length
+            beam(buf, cam, hip, foot.at + V3(0, 0.004 + hop, 0), 0.034 * s, side: f, mat: Mat.bot, oid: oid + 2 + UInt16(i))
         }
 
         // what it carries, held in front
@@ -1183,10 +1184,9 @@ final class Bot {
             // hanging at its sides, elbows bent, swinging as it walks; the forearm swings a beat behind the upper arm,
             // and standing still the elbows drift on their own, so the joint is always seen to work
             let swing = stride * sin(clock * 7.5 + (side > 0 ? 0 : .pi))
-            let lag = stride * sin(clock * 7.5 + (side > 0 ? 0 : .pi) - 0.9)
-            let drift = (1 - stride) * sin(clock * 0.8 + ph + side * 1.9)
-            var ua = norm(rs * (0.3 + 0.1 * drift) + up * -1 + f * (0.08 + 0.45 * swing))
-            var fa = norm(rs * (0.05 - 0.15 * drift) + up * (-0.55 + 0.3 * drift) + f * (0.8 + 0.6 * lag))
+            let lag = stride * sin(clock * 7.5 + (side > 0 ? 0 : .pi) - 0.6)
+            var ua = norm(rs * 0.12 + up * -1 + f * (0.2 * swing))
+            var fa = norm(rs * 0.08 + up * -1 + f * (0.06 + 0.4 * max(lag, 0) + 0.15 * stride))
             func pose(_ k: Float, _ a: V3, _ b: V3) {
                 guard k > 0.002 else { return }
                 ua = norm(lerp(ua, norm(a), k))
@@ -1194,7 +1194,7 @@ final class Bot {
             }
             // typing: elbows in, forearms out over the keys, tapping
             let tap = sin(time * 17 + (side > 0 ? 0 : .pi) + ph)
-            pose(typing, rs * 0.35 + up * -0.75 + f * 0.5, rs * -0.3 + up * (-0.3 + 0.3 * tap) + f * 1)
+            pose(typing, rs * 0.12 + up * -1 + f * 0.22, rs * -0.22 + up * (-0.02 + 0.08 * tap) + f * 1)
             // carrying: both hands under what it holds
             pose(carrying, rs * 0.2 + up * -0.7 + f * 0.5, rs * -0.45 + up * 0.05 + f * 1)
             // talking with its hands
@@ -1202,7 +1202,7 @@ final class Bot {
             pose(talking, rs * 0.45 + up * -0.6 + f * 0.35, rs * (0.2 * gest) + up * (0.15 + 0.5 * gest) + f * 0.9)
             // hands in the air
             let shake = sin(time * 9 + (side > 0 ? 0 : 1.3))
-            pose(cheering, rs * 0.55 + up * 1 + f * 0.1, rs * (0.25 + 0.35 * shake) + up * 1)
+            pose(cheering, rs * 0.35 + up * 1 + f * 0.05, rs * (0.2 + 0.15 * shake) + up * 1)
             // a high five: the near arm up and out to the other
             if side == fiveSide { pose(fiving, rs * 0.8 + up * 0.5 + f * 0.35, rs * 0.25 + up * 1 + f * 0.25) }
             // holding the note up over its head
@@ -1242,9 +1242,9 @@ final class Bot {
             // the elbow: a round knuckle where the two meet
             box(buf, cam, elbow, r * (0.025 * s), up * (0.025 * s), f * (0.025 * s), mat: Mat.bot, oid: oid + 6 + k)
             beam(buf, cam, elbow, hand, 0.026 * s, side: f, mat: Mat.bot, oid: oid + 12 + k)
-            // a mitten of a hand at its end
-            box(buf, cam, hand + fa * (0.012 * s), r * (0.03 * s), up * (0.03 * s), f * (0.028 * s), mat: Mat.bot, oid: oid + 8 + k)
-            hands.append(hand + fa * (0.012 * s))
+            // a slim hand: a little wider than the wrist, no bigger than the forearm is thick
+            beam(buf, cam, hand, hand + fa * (0.03 * s), 0.03 * s, side: f, mat: Mat.bot, oid: oid + 8 + k)
+            hands.append(hand + fa * (0.015 * s))
         }
 
         // the metal detector: a stick from its hand to a flat disc swept over the sand
@@ -1269,7 +1269,7 @@ final class Bot {
 
     /// The big bubble popped on its nose: a start, a blink, and a burst of little bubbles.
     func popped(rng: inout RNG) {
-        hopV = 0.3 * s
+        hopV = 0.14 * s
         blink = 0.4
         for _ in 0..<10 {
             bubbles.append(Bubble(p: nose + V3(rng.range(-0.03, 0.03), rng.range(-0.01, 0.03), rng.range(-0.02, 0.02)),
