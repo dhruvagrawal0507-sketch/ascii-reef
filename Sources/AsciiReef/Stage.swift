@@ -11,6 +11,8 @@ final class StageView: NSView {
     private var timer: Timer?
     private var rate = 30
     var kind = SceneKind.reef { didSet { if kind != oldValue { scene = nil } } }
+    /// Claude Bots, for trying it out in this window only: another hour of the day, or on battery (nil: as the Mac says)
+    var pretendHour: Float?, pretendBattery: Bool?
     /// Told the width in pixels of a character at the default size, once it is known and when it changes.
     var onBaseCell: ((Int) -> Void)?
     private var baseCell = 0
@@ -27,6 +29,18 @@ final class StageView: NSView {
     required init?(coder: NSCoder) { nil }
 
     func restart() { scene = nil }
+
+    private var workshop: Workshop? { scene?.place as? Workshop }
+
+    /// Claude Bots: the hour and the battery as set in this window, from now on.
+    func pretend() {
+        if pretendHour != nil || pretendBattery != nil || workshop?.hourOverride != nil || workshop?.batteryOverride != nil {
+            workshop?.pretend(hour: pretendHour, battery: pretendBattery)
+        }
+    }
+
+    /// Claude Bots: makes something happen now, or as soon as it can.
+    func happen(_ e: Workshop.Event) { workshop?.happen(e) }
 
     func run() {
         guard timer == nil else { return }
@@ -55,18 +69,24 @@ final class StageView: NSView {
             onBaseCell?(baseCell)
         }
         let options = Settings.options(for: kind)
+        if kind == .bots {
+            // the number of bots is settled when the scene is made
+            if Settings.bots.count != Workshop.config.count { scene = nil }
+            Workshop.config = Settings.bots
+        }
         if resized || scene == nil || scene?.cols != renderer.cols || scene?.rows != renderer.rows || scene?.hidden != options.hidden {
             // the same place, with or without what was taken out of it or put back
             let seed = resized || scene?.hidden == options.hidden ? nil : scene?.seed
             scene = ReefScene(cols: renderer.cols, rows: renderer.rows, cellAspect: renderer.cellAspect,
                               seed: seed ?? UInt64.random(in: 1...UInt64.max >> 1), kind: kind, density: renderer.density,
                               scattered: true, hidden: options.hidden)
+            pretend()
         }
         guard let scene = scene else { return }
         let now = CACurrentMediaTime()
         let dt = last == 0 ? 1.0 / 30 : now - last
         last = now
-        scene.showHUD = Settings.hud
+        scene.showHUD = Settings.hud && kind != .bots
         scene.fps = canvas.fps
         options.apply(to: scene)
         scene.advance(Float(dt))
@@ -230,6 +250,21 @@ final class StageControls: NSObject {
     private let armsSpread = StageControls.spreadKnob()
     private let weight = Knob("Weight", -0.8...1, step: 0.05) { String(format: "%+.0f%%", $0 * 100) }
     private let weightSpread = StageControls.spreadKnob()
+    // Claude Bots has options of its own in place of those of the scenes
+    private let botCountMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let screenBox = NSButton(checkboxWithTitle: "Clock screen", target: nil, action: nil)
+    private let readoutsBox = NSButton(checkboxWithTitle: "Readouts over the time", target: nil, action: nil)
+    private let graphBox = NSButton(checkboxWithTitle: "Graph under the time", target: nil, action: nil)
+    private let swayBox = NSButton(checkboxWithTitle: "Sways in the water", target: nil, action: nil)
+    private let sparkClockBox = NSButton(checkboxWithTitle: "Spark rolls over to check the time", target: nil, action: nil)
+    private let timeMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let batteryBox = NSButton(checkboxWithTitle: "On battery", target: nil, action: nil)
+    private static let hours: [(String, Float?)] = [("As on this Mac", nil), ("Morning, 8 AM", 8), ("Afternoon, 3 PM", 15),
+                                                     ("Evening, 7 PM", 19), ("Night, 12:30 AM", 0.5)]
+    private static let events: [(String, Workshop.Event)] = [("Fish", .fish), ("Idea", .idea), ("Spark glow", .glow),
+                                                             ("Check the time", .checkTime), ("Bubble chase", .chase), ("Pearl", .clam),
+                                                             ("Bottle", .bottle), ("Kelp", .kelp), ("Wave", .wave)]
+    private var botControls: [NSControl] { [botCountMenu, screenBox, readoutsBox, graphBox, swayBox, sparkClockBox, timeMenu, batteryBox] }
     /// what stands or grows in the scene, each shown or left out; only those of the scene on show are in view
     private let scenery: [(Scenery, NSButton)] = Scenery.allCases.map { ($0, NSButton(checkboxWithTitle: $0.title, target: nil, action: nil)) }
     /// each knob with a spread of its own under it
@@ -253,6 +288,10 @@ final class StageControls: NSObject {
         legsMenu.toolTip = "How the crab's legs are drawn: with an outline and a filling, like its claws, "
             + "or as strokes that run along them."
         countMenu.addItems(withTitles: (1...5).map(String.init))
+        botCountMenu.addItems(withTitles: ["Random, 1 to 4"] + (1...4).map(String.init))
+        timeMenu.addItems(withTitles: StageControls.hours.map(\.0))
+        timeMenu.toolTip = "Only in this window, to see the scene at another time of day. The screen saver keeps the Mac's time."
+        batteryBox.toolTip = "Only in this window: one bot goes off to tend the sea grass, as on battery."
         jellyMenu.addItems(withTitles: (1...5).map(String.init))
         crabMenu.addItems(withTitles: (1...5).map(String.init))
         for (_, under) in pairs {
@@ -269,7 +308,7 @@ final class StageControls: NSObject {
             box.toolTip = "Shown in the scene, or left out of it. The scene starts over when this changes."
         }
         for c in [musicBox, hudBox, rateMenu, sceneMenu, shownTabs, fishBox, countMenu, crabBox, crabMenu, legsMenu, jellyBox, jellyMenu]
-                + scenery.map(\.1) as [NSControl] {
+                + scenery.map(\.1) + botControls as [NSControl] {
             c.target = self
             c.action = #selector(changed)
         }
@@ -316,7 +355,11 @@ final class StageControls: NSObject {
             b.bezelStyle = .rounded
             return b
         }
+        #if CLAUDE_BOTS
+        let heading = NSTextField(labelWithString: "Claude Bots")
+        #else
         let heading = NSTextField(labelWithString: "ASCII Reef")
+        #endif
         heading.font = .boldSystemFont(ofSize: 14)
         let rateRow = row("Frame rate", rateMenu)
         let sceneRow = row("Screen saver", sceneMenu)
@@ -382,9 +425,46 @@ final class StageControls: NSObject {
             ])
         }
 
+        #if CLAUDE_BOTS
+        // its own options in a card: how many bots, the clock screen, the time of day here, and what to see happen now
+        let indented = column([readoutsBox, graphBox, swayBox], spacing: 6)
+        indented.edgeInsets = NSEdgeInsets(top: 0, left: 18, bottom: 0, right: 0)
+        let note = NSTextField(labelWithString: "Only in this window:")
+        note.textColor = .secondaryLabelColor
+        let now = NSTextField(labelWithString: "Make it happen now:")
+        now.textColor = .secondaryLabelColor
+        let happenings = StageControls.events.enumerated().map { k, e -> NSButton in
+            let b = button(e.0, #selector(happen(_:)))
+            b.tag = k
+            b.controlSize = .small
+            return b
+        }
+        let grid = column(stride(from: 0, to: happenings.count, by: 3).map { k -> NSView in
+            let r = NSStackView(views: Array(happenings[k..<min(k + 3, happenings.count)]))
+            r.orientation = .horizontal
+            r.spacing = 4
+            return r
+        }, spacing: 4)
+        let botsColumn = column([row("Bots", botCountMenu), line(), screenBox, indented, sparkClockBox, line(),
+                                 note, row("Time of day", timeMenu), batteryBox, line(), now, grid], spacing: 8)
+        botsColumn.translatesAutoresizingMaskIntoConstraints = false
+        let botsBox = Card()
+        botsBox.addSubview(botsColumn)
+        NSLayoutConstraint.activate([
+            botsColumn.leadingAnchor.constraint(equalTo: botsBox.leadingAnchor, constant: 10),
+            botsColumn.trailingAnchor.constraint(equalTo: botsBox.trailingAnchor, constant: -10),
+            botsColumn.topAnchor.constraint(equalTo: botsBox.topAnchor, constant: 10),
+            botsColumn.bottomAnchor.constraint(equalTo: botsBox.bottomAnchor, constant: -10),
+        ])
+        for r in botsColumn.arrangedSubviews where r is NSBox || r is NSStackView && r !== indented && r !== grid {
+            r.widthAnchor.constraint(equalTo: botsColumn.widthAnchor).isActive = true
+        }
+        let stack = column([heading, musicBox, volume.row, charSize.row, rateRow, line(), botsBox, buttons], spacing: 10)
+        #else
         let stack = column([heading, musicBox, volume.row, hudBox, charSize.row, rateRow, sceneRow, line(), shownRow, sceneBox, buttons],
                            spacing: 10)
         stack.setCustomSpacing(6, after: shownRow)
+        #endif
         stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
@@ -407,9 +487,17 @@ final class StageControls: NSObject {
         minHeight = stack.fittingSize.height
         held.isActive = false
         fullHeight = minHeight - least + inner.fittingSize.height
+        #if CLAUDE_BOTS
+        // nothing scrolls in its card
+        fullHeight = minHeight
+        #endif
     }
 
+    #if CLAUDE_BOTS
+    private var kind: SceneKind { .bots }
+    #else
     private var kind: SceneKind { [.reef, .aquarium, .forest][min(max(shownTabs.selectedSegment, 0), 2)] }
+    #endif
 
     /// What the controls show, from what is saved. The scene on show is the
     /// one the saver is set to, and stays as it is when that is "Random".
@@ -424,6 +512,15 @@ final class StageControls: NSObject {
         if choice != .random || shownTabs.selectedSegment < 0 {
             shownTabs.selectedSegment = choice == .aquarium ? 1 : (choice == .forest ? 2 : 0)
         }
+        let b = Settings.bots
+        botCountMenu.selectItem(at: b.count)
+        screenBox.state = b.screen ? .on : .off
+        readoutsBox.state = b.readouts ? .on : .off
+        graphBox.state = b.graph ? .on : .off
+        swayBox.state = b.sway ? .on : .off
+        sparkClockBox.state = b.sparkClock ? .on : .off
+        timeMenu.selectItem(at: StageControls.hours.firstIndex { $0.1 == stage.pretendHour } ?? 0)
+        batteryBox.state = stage.pretendBattery == true ? .on : .off
         loadScene()
     }
 
@@ -474,9 +571,28 @@ final class StageControls: NSObject {
         for k in [jellySize, tentacles, mouthArms, weight] { k.isEnabled = o.jelly }
         jellyMenu.isEnabled = o.jelly
         for k in [jellySpread, tentaclesSpread, armsSpread, weightSpread] { k.isEnabled = o.jelly && o.jellyCount > 1 }
+        for b in [readoutsBox, graphBox, swayBox, sparkClockBox] { b.isEnabled = screenBox.state == .on }
     }
 
     @objc private func changed(_ sender: NSControl?) {
+        if let sender = sender, botControls.contains(where: { $0 === sender }) {
+            var b = Workshop.Config()
+            b.count = max(botCountMenu.indexOfSelectedItem, 0)
+            b.screen = screenBox.state == .on
+            b.readouts = readoutsBox.state == .on
+            b.graph = graphBox.state == .on
+            b.sway = swayBox.state == .on
+            b.sparkClock = sparkClockBox.state == .on
+            Settings.bots = b
+            enable()
+            if sender === timeMenu || sender === batteryBox {
+                stage.pretendHour = StageControls.hours[max(timeMenu.indexOfSelectedItem, 0)].1
+                stage.pretendBattery = batteryBox.state == .on ? true : nil
+                stage.pretend()
+            }
+            onChange?()
+            return
+        }
         if sender === sceneMenu {
             Settings.scene = SceneChoice.allCases[max(sceneMenu.indexOfSelectedItem, 0)]
             load()
@@ -539,6 +655,8 @@ final class StageControls: NSObject {
 
     @objc private func restart() { stage.restart() }
 
+    @objc private func happen(_ sender: NSButton) { stage.happen(StageControls.events[sender.tag].1) }
+
     @objc private func finish() { onDone?() }
 
     @objc private func zoom() { onZoom?() }
@@ -598,7 +716,11 @@ final class Stage: NSObject, NSWindowDelegate {
         // the host process is not the active application, and must not become it
         panel = NSPanel(contentRect: rect, styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
                         backing: .buffered, defer: false)
+        #if CLAUDE_BOTS
+        panel.title = "Claude Bots"
+        #else
         panel.title = "ASCII Reef"
+        #endif
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.contentMinSize = NSSize(width: side + 480, height: max(controls.minHeight, 520))

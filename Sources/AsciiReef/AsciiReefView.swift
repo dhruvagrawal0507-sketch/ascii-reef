@@ -143,9 +143,12 @@ public final class AsciiReefView: ScreenSaverView {
         case .random: kind = drawn
         }
         #if CLAUDE_BOTS
-        // the Claude Bots saver shows only its own scene, whatever the reef is set to;
-        // the status line (with the measured frame rate) follows the reef's "Show the status line"
+        // the Claude Bots saver shows only its own scene, whatever the reef is set to, and no status line
         kind = .bots
+        showHUD = false
+        let count = Workshop.config.count
+        Workshop.config = Settings.bots
+        if Workshop.config.count != count { scene = nil }
         #endif
         options = Settings.options(for: kind)
     }

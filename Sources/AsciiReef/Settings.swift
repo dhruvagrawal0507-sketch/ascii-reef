@@ -125,6 +125,7 @@ enum Settings {
         var reef = SceneOptions(fish: true, crab: true, jelly: true)
         var tank = SceneOptions(fish: false, crab: true)
         var forest = SceneOptions(fish: false, crab: false, jelly: true, jellyCount: 3, jellySpread: 0.25)
+        var bots = Workshop.Config()
 
         /// Whatever `source` has a value for replaces what is here.
         mutating func take(_ source: (String) -> Any?) {
@@ -139,11 +140,19 @@ enum Settings {
             reef.take { source($0) }
             tank.take { source(Settings.key($0, in: "tank")) }
             forest.take { source(Settings.key($0, in: "forest")) }
+            if let v = source("botCount") as? NSNumber { bots.count = min(max(v.intValue, 0), 4) }
+            if let v = source("botScreen") as? Bool { bots.screen = v }
+            if let v = source("botGraph") as? Bool { bots.graph = v }
+            if let v = source("botReadouts") as? Bool { bots.readouts = v }
+            if let v = source("botSway") as? Bool { bots.sway = v }
+            if let v = source("botSparkClock") as? Bool { bots.sparkClock = v }
         }
 
         var saved: [String: Any] {
             var all: [String: Any] = ["music": music, "volume": volume, "hud": hud, "scene": scene,
-                                      "charSize": charSize, "fps": fps]
+                                      "charSize": charSize, "fps": fps,
+                                      "botCount": bots.count, "botScreen": bots.screen, "botGraph": bots.graph,
+                                      "botReadouts": bots.readouts, "botSway": bots.sway, "botSparkClock": bots.sparkClock]
             for (key, value) in reef.saved { all[key] = value }
             for (key, value) in tank.saved { all[Settings.key(key, in: "tank")] = value }
             for (key, value) in forest.saved { all[Settings.key(key, in: "forest")] = value }
@@ -263,6 +272,12 @@ enum Settings {
     static var fps: Int {
         get { rates.contains(current().fps) ? current().fps : 30 }
         set { var v = current(); v.fps = newValue; save(v) }
+    }
+
+    /// what is switched on and off in Claude Bots
+    static var bots: Workshop.Config {
+        get { current().bots }
+        set { var v = current(); v.bots = newValue; save(v) }
     }
 
     static func options(for kind: SceneKind) -> SceneOptions {

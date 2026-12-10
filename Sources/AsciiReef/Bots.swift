@@ -22,7 +22,7 @@ extension Mat {
     static let pearl: UInt8 = 24   // the pearl, glowing
     static let bottle: UInt8 = 25  // the bottle with a message in it, and the note
     static let flood: UInt8 = 26   // a floodlight on its pole, at night
-    static let clock: UInt8 = 27   // the big clock behind the spark
+    static let clock: UInt8 = 27   // the clock screen at the top, drawn as it is to be seen
 }
 
 /// Whether the Mac is running on its battery, or in Low Power Mode: then one bot does the gardening.
@@ -1373,6 +1373,9 @@ final class Workshop: Habitat {
         case idea(Bot, Float)
         /// after the fish
         case chase
+        /// rolling over under the clock, then looking up at the time
+        case goClock
+        case clock(Float)
         /// at night, by the heap of sleepers, glowing softly
         case goSleep(V3)
         case sleep
@@ -1447,12 +1450,28 @@ final class Workshop: Habitat {
     private var lightsOn = false
     private var pileAt = V3.zero
 
-    // the clock, big, behind the spark
+    /// What can be switched on and off in the options. The saver and the options window set it before a scene is made.
+    /// shortcut: one for the whole process, written on the main thread and read on the drawing one; fine for a few flags.
+    struct Config: Equatable {
+        /// 0: anywhere from one to four, different each time
+        var count = 0
+        /// the clock screen hanging at the top, and what is on it besides the time
+        var screen = true, graph = true, readouts = true, sway = true
+        /// the spark rolls over now and then to look up at the time
+        var sparkClock = true
+    }
+    static var config = Config()
+
+    // the clock: an old curved monitor hanging on an arm at the top, the time on it in orange
     private var clockText = ""
     private var nextTick: Float = 0
-    private let clockTop: Float
-    private let clockPix: Float
     private let clockZ: Float = -1.7
+    /// one point a second for the graph under the time: how busy they are at their computers
+    private var trace: [Float] = []
+    private var busy: Float = 0.3
+    private var nextCheck: Float = 50
+    /// where the screen is in cells this frame: its glass, from the top left
+    private var glass = (x: 0, y: 0, w: 0, h: 0)
     static let clockOid: UInt16 = 1880
     static let floodOid: UInt16 = 1890
 
@@ -1582,10 +1601,6 @@ final class Workshop: Habitat {
             let x = xf * vw * (cz - z) / cz
             return V3(x, sb.height(x, z), z)
         }
-        // the clock: in the top part of the picture, further back than the spark, so its rays pass in front of it
-        let kc = (cam.pos.z - clockZ) / cam.pos.z
-        clockTop = cam.pos.y + (horizon - (landscape ? 0.07 : 0.1)) * visH * kc
-        clockPix = (landscape ? 0.2 : 0.11) * visH * kc / 7
         gardenAt = landscape ? spot(0.3, 1.25) : spot(0.22, 1.2)
         kelp = Kelp(on: seabed)
         // the kelp goes on the side where no desk stands in the way of the spot a bot walks into it from
@@ -1616,7 +1631,7 @@ final class Workshop: Habitat {
 
         // the bots, scattered over the sand clear of each other
         // anywhere from one to four of them, different each time
-        let n = 1 + rng.int(4)
+        let n = Workshop.config.count > 0 ? min(Workshop.config.count, 4) : 1 + rng.int(4)
         for i in 0..<n {
             var p = V3.zero, room: Float = -1
             for _ in 0..<24 {
@@ -1967,6 +1982,11 @@ final class Workshop: Habitat {
             let twelve = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: Locale.current)?.contains("a") ?? true
             f.dateFormat = twelve ? "h:mm" : "HH:mm"
             clockText = f.string(from: Date())
+            // the graph: how many of them are typing, smoothed, with a little wobble so it is never flat
+            let typing = Float(bots.filter { if case .type = $0.task { return true } else { return false } }.count)
+            busy += (typing / Float(max(bots.count, 1)) - busy) * 0.18
+            trace.append(busy + 0.05 * sin(t * 0.31) + 0.03 * sin(t * 1.3) + rng.range(-0.015, 0.015))
+            if trace.count > 400 { trace.removeFirst(trace.count - 400) }
         }
         // on battery, one of them goes off to see to the sea grass
         nextPower -= dt
@@ -2125,6 +2145,7 @@ final class Workshop: Habitat {
             switch spkJob { case .chase, .idea: break; default: spkJob = .chase }
         }
         nextIdea -= dt
+        nextCheck -= dt
         switch spkJob {
         case .rest(var left):
             left -= dt
@@ -2132,7 +2153,10 @@ final class Workshop: Habitat {
             if left > 0 { spkJob = .rest(left); break }
             // what next: an idea for one who is typing, now and then; otherwise a look at a screen, or a roll somewhere
             let typing = bots.filter { if case .type = $0.task { return true } else { return false } }
-            if nextIdea <= 0, !typing.isEmpty {
+            if nextCheck <= 0, Workshop.config.screen, Workshop.config.sparkClock {
+                nextCheck = rng.range(90, 180)
+                spkJob = .goClock
+            } else if nextIdea <= 0, !typing.isEmpty {
                 nextIdea = rng.range(40, 80)
                 spkJob = .goIdea(typing.min { simd_length($0.pos - spk) < simd_length($1.pos - spk) }!)
             } else if rng.uni() < 0.7, case let others = terminals.filter({ $0 !== lastPeek }), !others.isEmpty {
@@ -2183,6 +2207,17 @@ final class Workshop: Habitat {
             // along the sand under it, a little behind
             _ = sparkGo(V3(fish.pos.x - fish.F.x * 0.3 * u, 0, clampf(fish.pos.z, -0.3, zFront - 0.6)), dt, near: 0.02)
             look = fish.pos
+        case .goClock:
+            // across to under the middle of the screen, staying as far back as it is
+            let zc = spk.z, mid = Float(glass.x) + Float(glass.w) / 2
+            let x = cam.pos.x + (mid - cam.cx) * (cam.pos.z - zc) / (cam.focal * cam.aspect)
+            if glass.w == 0 { spkJob = .rest(1); break }
+            if sparkGo(V3(x, 0, zc), dt) { spkJob = .clock(rng.range(3.5, 5)) }
+        case .clock(var left):
+            left -= dt
+            // it faces us and gives a little bounce now and then: so that is the time
+            spkNod = 0.016 * u * max(0, sin(left * 3.2))
+            spkJob = left <= 0 ? .rest(rng.range(1.5, 3)) : .clock(left)
         case .goSleep(let at):
             look = nil
             if sparkGo(at, dt) { spkJob = .sleep }
@@ -2200,13 +2235,40 @@ final class Workshop: Habitat {
         }
         spkFace += (spkFaceTo - spkFace) * min(1, dt * 1.5)
         sway = spkFace
-        if case .peek = spkJob {} else { spkNod *= max(0, 1 - dt * 4) }
+        switch spkJob { case .peek, .clock: break; default: spkNod *= max(0, 1 - dt * 4) }
         // asleep it breathes, slowly; awake it bobs a little as it rolls
         if case .sleep = spkJob {
             bobY = 0.006 * u * sin(t * 0.9)
         } else {
             bobY = spkNod + 0.006 * u * abs(sin(spin * 2))
         }
+    }
+
+    /// What the options window can make happen at once, to see it without waiting.
+    enum Event: Int, CaseIterable { case fish, idea, glow, checkTime, chase, clam, bottle, kelp, wave }
+
+    func happen(_ e: Event) {
+        let sparkFree: Bool
+        switch spkJob { case .rest, .roam, .goPeek, .peek: sparkFree = true; default: sparkFree = false }
+        switch e {
+        case .fish: if visitor == nil { nextFish = 0 }
+        case .idea: nextIdea = 0; if sparkFree { spkJob = .rest(0) }
+        case .checkTime: nextCheck = 0; if sparkFree { spkJob = .rest(0) }
+        case .glow: nextPulse = 0
+        case .chase: nextChase = 0
+        case .clam: nextClam = 0
+        case .bottle: nextBottle = 0
+        case .kelp: nextKelp = 0
+        case .wave: nextWave = 0
+        }
+    }
+
+    /// For trying it out: another hour of the day, or on battery, from now on (nil: as the Mac says).
+    func pretend(hour: Float?, battery: Bool?) {
+        hourOverride = hour
+        batteryOverride = battery
+        nextPower = 0
+        rethinkDay()
     }
 
     /// The spark has come to look at a screen: the one typing there looks round at it, and those near turn to see.
@@ -2426,7 +2488,7 @@ final class Workshop: Habitat {
 
     func draw(_ buf: CellBuffer, t: Float, cast: (Camera) -> Void, silt: (Camera) -> Void) {
         drawSeabed(buf)
-        drawClock(buf)
+        drawClock(buf, t)
         drawSpark(buf, t)
         if let desk = litDesk, dark > 0.03 { drawFloods(buf, desk) }
         kelp.draw(buf, cam, lamp: topY, time: t)
@@ -2466,25 +2528,120 @@ final class Workshop: Habitat {
         ":": [".", ".", "#", ".", "#", ".", "."],
     ]
 
-    /// The time, big, behind the spark, as on a phone's lock screen: the rays pass in front of it as they turn.
-    private func drawClock(_ buf: CellBuffer) {
-        let px = clockPix
-        let glyphs = clockText.compactMap { Workshop.digits[$0] }
-        guard !glyphs.isEmpty else { return }
-        let width = glyphs.reduce(Float(0)) { $0 + Float($1[0].count + 1) } - 1
-        var x0 = -width / 2 * px
+    /// The clock on an old curved monitor hanging from an arm out of sight above: the time big and orange, a line of
+    /// readouts over it and a graph under it. Drawn straight into the cells, so the figures stay sharp, and further back
+    /// than everything else, so whatever swims by passes in front of it.
+    private func drawClock(_ buf: CellBuffer, _ t: Float) {
+        let cfg = Workshop.config
+        glass = (0, 0, 0, 0)
+        guard cfg.screen else { return }
+        let cols = grid.cols, rows = grid.rows
+        let z = cam.project(V3(0, topY, clockZ)).z
+        func put(_ x: Int, _ y: Int, _ g: UInt8, _ c: V3) {
+            guard x >= 0, y >= 0, x < cols, y < rows else { return }
+            let i = y * cols + x
+            // what comes later at the same depth goes over it: the glass first, then what is on it
+            if z > buf.depth[i] { return }
+            buf.depth[i] = z
+            buf.mat[i] = Mat.clock
+            buf.oid[i] = Workshop.clockOid
+            buf.glyph[i] = g
+            buf.color[i] = c
+        }
+        func text(_ x: Int, _ y: Int, _ s: String, _ c: V3) {
+            for (k, b) in s.utf8.enumerated() where b != 32 { put(x + k, y, b, c) }
+        }
+        // a square of a figure is a whole number of rows, so the figures stay sharp
+        let pr = max(1, Int((Float(rows) * 0.105 / 7).rounded()))
+        let pc = max(1, Int((Float(pr) * grid.cellAspect).rounded()))
+        let graphH = cfg.graph ? 3 * pr : 0
+        // room for "88:88" and a margin each side
+        let gw = 31 * pc
+        let gh = (cfg.readouts ? 2 : 1) + 7 * pr + (cfg.graph ? 1 + graphH : 0) + 1
+        // it swings a little in the water, slowly
+        let swing = cfg.sway ? 1.6 * Float(pc) * sin(t * TAU / 26) : 0
+        let gx = (cols - gw) / 2 + Int(swing.rounded()), gy = max(6, Int(Float(rows) * 0.1))
+        glass = (gx, gy, gw, gh)
+        let orange = rgb(255, 150, 60), casing = deskTint * 0.5, edge = rgb(150, 90, 50) * 0.55
+        // the casing, round at the corners, with the glass bulging out of it
+        let l = gx - 3, r = gx + gw + 2, top = gy - 2, bottom = gy + gh + 2
+        for y in top...bottom {
+            for x in l...r {
+                let side = x == l || x == r, end = y == top || y == bottom
+                if side && end { continue }
+                if end { put(x, y, x == l + 1 || x == r - 1 ? ch(y == top ? "." : "'") : ch("-"), casing); continue }
+                if side { put(x, y, ch("|"), casing); continue }
+                if y >= gy && y < gy + gh && (x == gx - 1 || x == gx + gw) { put(x, y, ch(x < gx ? "(" : ")"), edge); continue }
+                if (y == gy - 1 || y == gy + gh) && x >= gx && x < gx + gw { put(x, y, ch(y < gy ? "_" : "-"), edge * 0.6); continue }
+                put(x, y, 0, .zero)
+            }
+        }
+        // the chin under the glass: a light, a name and two knobs
+        let chin = gy + gh + 1
+        put(gx + 1, chin, ch("*"), rgb(120, 255, 140) * 0.7)
+        text(gx + 3, chin, "CLAUDE-1", casing * 1.3)
+        text(gx + gw - 5, chin, "o  o", casing * 1.4)
+        // the arm it hangs from, out of sight above, with a joint half way
+        let ax = cols / 2, bx = gx + gw / 2, by = top - 1
+        if by >= 0 {
+            for y in 0...by {
+                let f = Float(y + 1) / Float(by + 1)
+                let x = Int((Float(ax) + Float(bx - ax) * f).rounded())
+                put(x, y, y == by / 2 ? ch("o") : strokeGlyph(Float(bx - ax), Float(by + 1) * 2), casing * 1.2)
+            }
+            text(bx - 2, by, "_|=|_", casing * 1.2)
+        }
+        // the readouts
+        var y = gy
+        if cfg.readouts {
+            let dim = orange * 0.6
+            text(gx + 2, y, "BOTS \(bots.count)", dim)
+            let mid: String
+            if case .clock = spkJob { mid = "HI CLAUDE" } else { mid = "DEPTH 40M" }
+            text(gx + (gw - mid.count) / 2, y, mid, dim)
+            let air = "AIR \(100 - Int(t / 60) % 50)%"
+            text(gx + gw - 2 - air.count, y, air, dim)
+            y += 2
+        } else {
+            y += 1
+        }
+        // the time, the colon blinking with the seconds
+        let glyphs = clockText.compactMap { c -> [String]? in c == ":" && Int(t) % 2 == 1 ? [".", ".", ".", ".", ".", ".", "."] : Workshop.digits[c] }
+        let tw = (glyphs.reduce(0) { $0 + $1[0].count + 1 } - 1) * pc
+        var x0 = gx + (gw - tw) / 2
         for g in glyphs {
             for (row, line) in g.enumerated() {
                 for (col, c) in line.enumerated() where c == "#" {
-                    let x = x0 + Float(col) * px, y = clockTop - Float(row) * px
-                    let p00 = V3(x, y - px, clockZ), p10 = V3(x + px, y - px, clockZ)
-                    let p01 = V3(x, y, clockZ), p11 = V3(x + px, y, clockZ)
-                    func v(_ q: V3) -> Vtx { Vtx(s: cam.project(q), lum: 1, p: .zero) }
-                    buf.tri(v(p00), v(p10), v(p11), mat: Mat.clock, oid: Workshop.clockOid)
-                    buf.tri(v(p00), v(p11), v(p01), mat: Mat.clock, oid: Workshop.clockOid)
+                    for dy in 0..<pr {
+                        let yy = y + row * pr + dy
+                        // every other line a little dimmer: the scan lines
+                        for dx in 0..<pc { put(x0 + col * pc + dx, yy, ch("#"), orange * (yy % 2 == 0 ? 1 : 0.78)) }
+                    }
                 }
             }
-            x0 += Float(g[0].count + 1) * px
+            x0 += (g[0].count + 1) * pc
+        }
+        y += 7 * pr + 1
+        guard cfg.graph else { return }
+        // the graph: one point a second, the newest on the right, on a faint grid
+        let w = gw - 4
+        for k in 0..<w {
+            for row in 0..<graphH where k % 4 == 0 || row == graphH - 1 { put(gx + 2 + k, y + row, ch("."), orange * 0.18) }
+        }
+        // it fits itself to what is in view, as a scope would
+        let shown = trace.suffix(w)
+        let lo = shown.min() ?? 0, hi = max(shown.max() ?? 1, lo + 0.25)
+        var last: Int?
+        for k in 0..<w {
+            let n = trace.count - w + k
+            guard n >= 0 else { continue }
+            let at = (1 - (trace[n] - lo) / (hi - lo) * 0.9 - 0.05) * Float(graphH) - 0.001
+            let row = min(max(Int(at), 0), graphH - 1), part = at - Float(row)
+            if let p = last, abs(p - row) > 1 {
+                for rr in (min(p, row) + 1)..<max(p, row) { put(gx + 2 + k, y + rr, ch("|"), orange * 0.6) }
+            }
+            put(gx + 2 + k, y + row, ch(part < 0.33 ? "'" : (part < 0.66 ? "-" : "_")), orange * 0.85)
+            last = row
         }
     }
 
@@ -2968,9 +3125,7 @@ final class Workshop: Habitat {
             }
             return true
         case Mat.clock:
-            // solid blocks, lit as bright as the floodlamps: easy to read from across the room
-            buf.glyph[i] = ch("#")
-            buf.color[i] = rgb(255, 246, 214)
+            // drawn as it is to be seen
             return true
         case Mat.screen:
             let id = buf.oid[i]
@@ -3000,6 +3155,16 @@ final class Workshop: Habitat {
                     guard x >= 0, y >= 0, x < cols, y < rows else { continue }
                     let k = 1 / (1 + Float(dx * dx) * 0.35 + Float(dy * dy) * 1.4)
                     backdrop[y * cols + x] += V3(0.03, 0.026, 0.03) * k
+                }
+            }
+        }
+        // the glass of the clock glows faintly orange, in lines, darker towards its curved edges
+        if glass.w > 0 {
+            for y in max(glass.y, 0)..<min(glass.y + glass.h, rows) {
+                for x in max(glass.x, 0)..<min(glass.x + glass.w, cols) where buf.mat[y * cols + x] == Mat.clock {
+                    let u = (Float(x - glass.x) + 0.5) / Float(glass.w) * 2 - 1, v = (Float(y - glass.y) + 0.5) / Float(glass.h) * 2 - 1
+                    let k = max(0, 1 - 0.35 * u * u - 0.5 * v * v) * (y % 2 == 0 ? 1 : 0.55)
+                    backdrop[y * cols + x] += rgb(255, 120, 40) * (0.05 * k)
                 }
             }
         }
