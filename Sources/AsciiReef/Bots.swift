@@ -1356,6 +1356,7 @@ final class Workshop: Habitat {
     private var spk = V3.zero, spkVel = V3.zero
     private var spkJob: SparkJob = .rest(4)
     private var spkGoing: Float = 0
+    private var rollDir: Float = 1
     private var nextIdea: Float = 45
     /// where its face is turned: 0 is towards us
     private var spkFace: Float = 0, spkFaceTo: Float = 0
@@ -2224,9 +2225,13 @@ final class Workshop: Habitat {
         case .sleep:
             _ = sparkGo(spk, dt)
         }
-        // it rolls: its own speed over its size turns it, the way a wheel turns
+        let before = spk
         spk = inSparkRoom(spk + spkVel * dt)
-        spin -= (spkVel.x + 0.35 * spkVel.z * (spkVel.x >= 0 ? 1 : -1)) / sparkR * dt
+        // every bit of sand it covers turns it, whichever way it goes, the way a wheel turns;
+        // rolling towards us or away it keeps the way it was turning, so it never jerks round the other way
+        let moved = V3(spk.x - before.x, 0, spk.z - before.z)
+        if abs(moved.x) > 0.5 * abs(moved.z) && abs(moved.x) > 1e-6 { rollDir = moved.x > 0 ? 1 : -1 }
+        spin -= rollDir * simd_length(moved) / sparkR
         // its face turns to what it looks at, or a little towards where it rolls; never round to its back
         if let at = look {
             spkFaceTo = clampf(atan2(at.x - spk.x, at.z - spk.z), -1.0, 1.0)
