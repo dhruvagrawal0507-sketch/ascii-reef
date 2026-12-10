@@ -411,6 +411,8 @@ final class Bot {
     var load: Load?
     /// seconds left of standing still and gazing up at the spark
     var awe: Float = 0
+    /// this time round, it is one of those that stop to watch the fish
+    var watchesFish = false
 
     /// where its eyes look: -1...1 across and up
     var look = SIMD2<Float>(0, 0)
@@ -534,7 +536,7 @@ final class Bot {
             awe -= dt
             let head = V3(pos.x, bodyY, pos.z)
             let to = place.sparkMiddle - head
-            lookTo = SIMD2(clampf(simd_dot(to, right) * 0.8, -1, 1), 1)
+            lookTo = SIMD2(clampf(simd_dot(to, right) * 1.5, -1, 1), clampf(to.y * 2, -0.5, 1))
             if case .sleep = task { asleep = true; wantSit = 1 }
         } else {
         switch task {
@@ -883,8 +885,8 @@ final class Bot {
             }
         }
         }
-        // a fish going by: the ones typing or walking turn their heads to watch it
-        if awe <= 0, let fish = place.visitor, place.fishInView {
+        // a fish going by: those of them that care, typing or walking, turn their heads to watch it
+        if awe <= 0, watchesFish, let fish = place.visitor, place.fishInView {
             switch task {
             case .type, .goType, .wander, .fetch:
                 let d = fish.pos - V3(pos.x, bodyY, pos.z)
@@ -1348,9 +1350,36 @@ final class Workshop: Habitat {
     let topY: Float
     private let zFront: Float
 
-    /// the spark: where its middle is, how far its rays reach, and its rays (angle, length, width)
-    private let sparkAt: V3
+    /// the spark: a bot of its own now, half again as tall as the others, rolling about the sand like a wheel
     private let sparkR: Float
+    /// where it stands on the sand, and how it is going
+    private var spk = V3.zero, spkVel = V3.zero
+    private var spkJob: SparkJob = .rest(4)
+    private var spkGoing: Float = 0
+    private var nextIdea: Float = 45
+    /// where its face is turned: 0 is towards us
+    private var spkFace: Float = 0, spkFaceTo: Float = 0
+    /// a quick bob up and down: leaning in to look
+    private var spkNod: Float = 0
+    private var lastPeek: Terminal?
+    enum SparkJob {
+        case rest(Float)
+        case roam(V3)
+        /// rolling up to a computer, then peering at its screen
+        case goPeek(Terminal)
+        case peek(Terminal, Float)
+        /// rolling up to one that is typing, then giving it an idea
+        case goIdea(Bot)
+        case idea(Bot, Float)
+        /// after the fish
+        case chase
+        /// at night, by the heap of sleepers, glowing softly
+        case goSleep(V3)
+        case sleep
+    }
+    var sparkAt: V3 {
+        V3(spk.x, seabed.height(spk.x, spk.z) + sparkR * 0.97 + bobY, spk.z)
+    }
     /// The outline of the Claude mark, traced from the logo itself: twelve uneven rays with blunt ends.
     /// Round its middle, x right and y up, the longest ray reaching 1.
     static let outline: [(Float, Float)] = [
@@ -1532,11 +1561,9 @@ final class Workshop: Habitat {
         ground = CrabGround(seabed: seabed, halfW: min(visW * 0.5, 3.8), eye: cam.pos, zBack: -1, zFront: zFront, home: 0.9, homeZ: 0.7)
         fishStart = V3(0, 1.5, 0.6)
 
-        // the spark stands in the middle, as tall as most of the picture
-        let depth: Float = -1.0
-        let k = (cam.pos.z - depth) / cam.pos.z
-        sparkR = min(0.36 * visH * k, 0.44 * visW * k)
-        sparkAt = V3(0, cam.pos.y + (horizon - 0.41) * visH * k, depth)
+        // the spark: half again as tall as a bot, starting out in the middle of the sand
+        sparkR = 0.75 * (Bot.leg + 2 * Bot.halfH) * Workshop.unit
+        spk = V3(0, 0, 0.4)
 
         // the computers: a few, round the spark, their screens turned this way and that
         let spots: [(Float, Float, Float)] = landscape
@@ -1588,8 +1615,8 @@ final class Workshop: Habitat {
         }
 
         // the bots, scattered over the sand clear of each other
-        // anywhere from one to seven of them, different each time
-        let n = 1 + rng.int(7)
+        // anywhere from one to four of them, different each time
+        let n = 1 + rng.int(4)
         for i in 0..<n {
             var p = V3.zero, room: Float = -1
             for _ in 0..<24 {
@@ -1873,6 +1900,10 @@ final class Workshop: Habitat {
         if b.arriving { return }
         // the one heading into the kelp is not pushed back by whoever stands there: they make way for it instead
         switch b.task { case .toKelp, .tangled: return; default: break }
+        // and for the spark, rolling about
+        var ds = V3(b.pos.x - spk.x, 0, (b.pos.z - spk.z) * 0.6)
+        let dsl = simd_length(ds), roomS = sparkR * 0.9 + 0.1 * b.s
+        if dsl < roomS && dsl > 1e-4 { ds.z /= 0.6; b.pos += ds / dsl * (roomS - dsl) * 0.12 }
         for o in bots where o !== b && !b.talks(to: o) && !o.arriving && !(owl != nil && (b === owl || o === owl)) {
             // one in front of another hides it, so depth counts for less than side to side
             let d = V3(b.pos.x - o.pos.x, 0, (b.pos.z - o.pos.z) * 0.45)
@@ -1962,10 +1993,7 @@ final class Workshop: Habitat {
         for k in words.indices { words[k].age += dt }
         words.removeAll { $0.age > 1.6 }
 
-        // the spark turns very slowly and sways a little, on its own
-        spin = t * 0.06
-        sway = 0.22 * sin(t * 0.17)
-        bobY = 0.025 * sin(t * 0.29)
+        stepSpark(dt, t, night, &rng)
         nextWave -= dt
         if nextWave <= 0 {
             // once every ten minutes, by one bot
@@ -2002,7 +2030,10 @@ final class Workshop: Habitat {
             // once it is in sight, the ones with nothing in hand turn round to watch it go by
             if fishInView && !fishSeen {
                 fishSeen = true
-                for b in bots where b.idle && b.load == nil && b.awe <= 0 && rng.uni() < 0.7 { b.task = .follow(60) }
+                for b in bots {
+                    b.watchesFish = rng.uni() < 0.5
+                    if b.watchesFish && b.idle && b.load == nil && b.awe <= 0 { b.task = .follow(60) }
+                }
             }
         } else {
             nextFish -= dt
@@ -2049,6 +2080,144 @@ final class Workshop: Habitat {
     }
 
     // MARK: what happens now and then
+
+    // MARK: the spark, rolling about
+
+    /// Rolls towards a place on the sand; true once it is there.
+    private func sparkGo(_ goal: V3, _ dt: Float, near: Float = 0.06) -> Bool {
+        let to = inSparkRoom(goal)
+        let d = V3(to.x - spk.x, 0, to.z - spk.z)
+        let dist = simd_length(d)
+        spkGoing += dt
+        // there, or stuck behind a desk long enough: call it there
+        if dist < near || spkGoing > 20 { spkVel *= max(0, 1 - dt * 3); spkGoing = 0; return true }
+        let want = d / dist * min(0.17 * Workshop.unit, dist * 0.7 + 0.03)
+        spkVel += (want - spkVel) * min(1, dt * 1.4)
+        return false
+    }
+
+    /// Where the spark may be: not in a desk, fully on screen, and not up against the glass.
+    private func inSparkRoom(_ p: V3) -> V3 {
+        var p = p
+        for term in terminals {
+            var d = p - term.pos; d.y = 0
+            let dist = simd_length(d), room = sparkR + 0.16 * Workshop.unit
+            if dist < room && dist > 1e-4 { p += d / dist * (room - dist) }
+        }
+        let z = clampf(p.z, -0.6, zFront - 0.55)
+        let half = max(visW * 0.5 * (cam.pos.z - z) / cam.pos.z - sparkR * 1.3 - 0.25, 0.3)
+        return V3(clampf(p.x, -half, half), p.y, z)
+    }
+
+    private func stepSpark(_ dt: Float, _ t: Float, _ night: Bool, _ rng: inout RNG) {
+        let u = Workshop.unit
+        var look: V3? = nil
+        // after midnight it goes to lie by the sleepers; a fish in sight, it is off after it
+        if night {
+            switch spkJob { case .goSleep, .sleep: break
+            default:
+                let away: Float = pileAt.x > 0 ? 1 : -1
+                spkJob = .goSleep(pileAt + V3(away * 0.55 * u, 0, -0.15 * u))
+                spkGoing = 0
+            }
+        } else if case .goSleep = spkJob { spkJob = .rest(2) } else if case .sleep = spkJob { spkJob = .rest(2) }
+        if !night, fishInView {
+            switch spkJob { case .chase, .idea: break; default: spkJob = .chase }
+        }
+        nextIdea -= dt
+        switch spkJob {
+        case .rest(var left):
+            left -= dt
+            _ = sparkGo(spk, dt)
+            if left > 0 { spkJob = .rest(left); break }
+            // what next: an idea for one who is typing, now and then; otherwise a look at a screen, or a roll somewhere
+            let typing = bots.filter { if case .type = $0.task { return true } else { return false } }
+            if nextIdea <= 0, !typing.isEmpty {
+                nextIdea = rng.range(40, 80)
+                spkJob = .goIdea(typing.min { simd_length($0.pos - spk) < simd_length($1.pos - spk) }!)
+            } else if rng.uni() < 0.7, case let others = terminals.filter({ $0 !== lastPeek }), !others.isEmpty {
+                spkJob = .goPeek(others[rng.int(others.count)])
+            } else {
+                spkJob = .roam(place(&rng))
+            }
+        case .roam(let to):
+            if sparkGo(to, dt) { spkJob = .rest(rng.range(2, 4)) }
+        case .goPeek(let term):
+            // to the side of the one who types, in front of the screen
+            let at = term.spot - term.side * (0.42 * u)
+            if sparkGo(at, dt) { spkJob = .peek(term, rng.range(3.5, 5)); lastPeek = term; peeked(term, &rng) }
+        case .peek(let term, var left):
+            left -= dt
+            look = term.pos + V3(0, 0.2 * u, 0)
+            // leaning in, a little bob now and then, as if to see better
+            spkNod = 0.012 * u * max(0, sin(left * 4.5))
+            spkJob = left <= 0 ? .rest(rng.range(1.5, 3)) : .peek(term, left)
+        case .goIdea(let b):
+            // they stopped typing before it got there: it tries someone else soon
+            guard case .type(let term, _) = b.task else { spkJob = .rest(1); nextIdea = 0; break }
+            let at = term.spot - term.side * (0.42 * u) + term.out * (0.12 * u)
+            look = b.pos + V3(0, 0.2 * u, 0)
+            if sparkGo(at, dt) {
+                // it lights up; the one typing turns to look
+                spkJob = .idea(b, 2.2)
+                pulse = 0.001
+                b.awe = 1.6
+            }
+        case .idea(let b, var left):
+            left -= dt
+            look = b.pos + V3(0, 0.2 * u, 0)
+            if left <= 0 {
+                // and with that it works: DONE on the screen, and a cheer
+                if case .type(let term, _) = b.task {
+                    term.user = nil
+                    term.win = 3
+                    b.task = .cheer(rng.range(2, 2.8))
+                    showOff(term, by: b, rng: &rng)
+                }
+                spkJob = .rest(rng.range(2, 3))
+            } else {
+                spkJob = .idea(b, left)
+            }
+        case .chase:
+            guard let fish = visitor, fishInView else { spkJob = .rest(rng.range(1, 2)); break }
+            // along the sand under it, a little behind
+            _ = sparkGo(V3(fish.pos.x - fish.F.x * 0.3 * u, 0, clampf(fish.pos.z, -0.3, zFront - 0.6)), dt, near: 0.02)
+            look = fish.pos
+        case .goSleep(let at):
+            look = nil
+            if sparkGo(at, dt) { spkJob = .sleep }
+        case .sleep:
+            _ = sparkGo(spk, dt)
+        }
+        // it rolls: its own speed over its size turns it, the way a wheel turns
+        spk = inSparkRoom(spk + spkVel * dt)
+        spin -= (spkVel.x + 0.35 * spkVel.z * (spkVel.x >= 0 ? 1 : -1)) / sparkR * dt
+        // its face turns to what it looks at, or a little towards where it rolls; never round to its back
+        if let at = look {
+            spkFaceTo = clampf(atan2(at.x - spk.x, at.z - spk.z), -1.0, 1.0)
+        } else {
+            spkFaceTo = clampf(spkVel.x * 3, -0.5, 0.5)
+        }
+        spkFace += (spkFaceTo - spkFace) * min(1, dt * 1.5)
+        sway = spkFace
+        if case .peek = spkJob {} else { spkNod *= max(0, 1 - dt * 4) }
+        // asleep it breathes, slowly; awake it bobs a little as it rolls
+        if case .sleep = spkJob {
+            bobY = 0.006 * u * sin(t * 0.9)
+        } else {
+            bobY = spkNod + 0.006 * u * abs(sin(spin * 2))
+        }
+    }
+
+    /// The spark has come to look at a screen: the one typing there looks round at it, and those near turn to see.
+    private func peeked(_ term: Terminal, _ rng: inout RNG) {
+        for b in bots where b.awe <= 0 {
+            if case .type(let x, _) = b.task, x === term { b.awe = rng.range(1.5, 2.5); continue }
+            if b.idle && b.load == nil && simd_length(b.pos - term.pos) < 1.2 * Workshop.unit {
+                b.task = .notice(sparkAt, rng.range(2, 3))
+            }
+        }
+    }
 
     private func stepGarden(_ dt: Float) {
         for k in blades.indices {
@@ -2630,8 +2799,8 @@ final class Workshop: Habitat {
         }
         if b <= 0.1 { return (0, .zero) }
         // warmer near the spark
-        let dx = p.x - sparkAt.x, dz = p.z - sparkAt.z
-        let warm = 0.35 * exp(-(dx * dx + dz * dz) / 2.2)
+        let dx = p.x - spk.x, dz = p.z - spk.z
+        let warm = 0.45 * exp(-(dx * dx + dz * dz) / 0.25)
         let base = lerp(V3(0.56, 0.58, 0.68), V3(0.80, 0.56, 0.46), warm)
         return (b > 0.52 ? ch(":") : ch("."), base * (0.3 + 0.55 * min(b, 1.3)))
     }
@@ -2841,6 +3010,27 @@ final class Workshop: Habitat {
             if m == Mat.screen || m == Mat.flood || m == Mat.pearl || m == Mat.clock { continue }
             // the spark keeps all its light
             buf.color[i] *= 1 - (m == Mat.spark ? 0 : 0.12) * dark
+        }
+        // asleep by the heap, the spark is a night light: a soft warm glow round it that breathes
+        if case .sleep = spkJob {
+            let c = cam.project(sparkAt)
+            if c.z > 0.6 {
+                let rad = sparkR * cam.focal / c.z * 2.6, breathe = 0.85 + 0.15 * sin(t * 0.9)
+                let x0 = max(Int(c.x - rad), 0), x1 = min(Int(c.x + rad), cols - 1)
+                let y0 = max(Int(c.y - rad / 2), 0), y1 = min(Int(c.y + rad / 2), rows - 1)
+                if x0 <= x1 && y0 <= y1 {
+                    for y in y0...y1 {
+                        for x in x0...x1 {
+                            let dx = (Float(x) + 0.5 - c.x) / rad, dy = (Float(y) + 0.5 - c.y) * 2 / rad
+                            let k = max(0, 1 - (dx * dx + dy * dy)) * dark * breathe
+                            if k <= 0 { continue }
+                            let i = y * cols + x
+                            backdrop[i] += rgb(255, 190, 140) * (0.07 * k)
+                            if buf.mat[i] != Mat.spark { buf.color[i] *= 1 + 0.6 * k }
+                        }
+                    }
+                }
+            }
         }
         guard let desk = litDesk else { return }
         let warm = rgb(255, 232, 170)
