@@ -1986,10 +1986,10 @@ final class Workshop: Habitat {
             var busy = !b.idle
             switch b.task { case .sleep, .goSleep, .offstage, .enter: busy = false; default: break }
             if busy { busyFor[k] += dt; idleFor[k] = 0 } else { idleFor[k] += dt; busyFor[k] = 0 }
-            // a moment's pause between two jobs keeps the strand out; a glance away does not start one
+            // a pause between two jobs keeps the strand out, so it runs long and smooth; a glance away does not start one
             let open = strands.lastIndex { $0.bot == k && $0.to == nil }
             if open == nil && busyFor[k] > 1 { strands.append(Strand(bot: k, from: t - 1)) }
-            if let i = open, idleFor[k] > 2 { strands[i].to = t - 2 }
+            if let i = open, idleFor[k] > 5 { strands[i].to = t - 5 }
         }
         strands.removeAll { ($0.to ?? t) < t - 300 }
         if nextTick <= 0 {
@@ -2586,10 +2586,10 @@ final class Workshop: Habitat {
         // a square of a figure is a whole number of rows, so the figures stay sharp
         let pr = max(1, Int((Float(rows) * 0.105 / 7).rounded()))
         let pc = max(1, Int((Float(pr) * grid.cellAspect).rounded()))
-        let graphH = cfg.graph ? 7 * pr : 0
+        let graphH = cfg.graph ? 11 * pr : 0
         // room for "88:88" and a margin each side
         let gw = 31 * pc
-        let gh = (cfg.readouts ? 2 : 1) + 7 * pr + (cfg.graph ? 1 + graphH : 0) + 1
+        let gh = (cfg.readouts ? 2 : 1) + 7 * pr + (cfg.graph ? 2 + graphH : 0) + 1
         // it swings a little in the water, slowly
         let swing = cfg.sway ? 1.6 * Float(pc) * sin(t * TAU / 26) : 0
         let gx = (cols - gw) / 2 + Int(swing.rounded()), gy = max(6, Int(Float(rows) * 0.1))
@@ -2655,31 +2655,69 @@ final class Workshop: Habitat {
         }
         y += 7 * pr + 1
         guard cfg.graph else { return }
-        // the timeline: now is on the right, a second a cell, on a faint grid that moves with it
-        let w = gw - 4, now = gx + 2 + w - 1, mid = y + graphH / 2
-        let main = rgb(255, 175, 70), strand = rgb(255, 125, 50)
-        for k in 0..<w where (Int(t) - k) % 6 == 0 {
-            for row in 0..<graphH { put(now - k, y + row, ch("."), orange * 0.16) }
+        // the timeline: now on the right, two cells a second, between two red rails. A pale main line wanders along;
+        // each bot at work peels a strand of its own colour off it, and the strand runs back in when the job is done
+        let w = gw - 4, now = gx + 2 + w - 1, railT = y, railB = y + graphH - 1
+        let mid = Float(y) + Float(graphH - 1) / 2, span = Float(graphH - 1) / 2 - 1
+        let rail = rgb(235, 80, 50) * 0.85, white = rgb(238, 236, 245), dust = rgb(150, 160, 190) * 0.4
+        let hues = [rgb(255, 205, 90), rgb(255, 140, 45), rgb(250, 175, 120), rgb(235, 105, 70)]
+        let cps: Float = 2
+        for k in 0..<w where (Int(t * cps) - k) % 12 == 0 {
+            for r in railT + 1..<railB { put(now - k, r, ch("."), orange * 0.13) }
         }
-        // a pulse runs along the main line, out of the past into now
-        for k in 0..<w { put(now - k, mid, ch("="), main * (0.62 + 0.38 * max(0, sin((Float(k) * 0.35 + t * 3)))) ) }
-        put(now, mid, ch("@"), main)
-        // each bot has its own lane above or below; it swings out over a few seconds and back the same way
-        let lanes: [Float] = [-2, 2, -3, 3]
-        for st in strands {
-            let lane = lanes[st.bot % lanes.count] * Float(pr), swing = 1.4 * abs(lane)
-            let end = st.to ?? t
-            func off(_ tau: Float) -> Float { lane * smooth(0, swing, tau - st.from) * smooth(0, swing, end - tau + (st.to == nil ? swing : 0)) }
+        // a curve, in rows from the middle (down is +): where it sits in a row picks the character, so it moves smoothly
+        func curve(from: Float, to: Float, _ c: V3, flat: UInt8 = ch("-"), _ f: (Float) -> Float) {
             for k in 0..<w {
-                let tau = t - Float(k)
-                if tau < st.from || tau > end { continue }
-                let a = off(tau - 0.5), b = off(tau + 0.5)
-                let g = strokeGlyph(1, (b - a) * grid.cellAspect)
-                // the rows this cell's piece of the curve passes through, not counting where the next piece starts
-                let r0 = Int((min(a, b) + 0.5).rounded(.down)), r1 = max(r0, Int((max(a, b) + 0.5).rounded(.up)) - 1)
-                for r in r0...r1 where r != 0 { put(now - k, mid + r, g, strand * 0.85) }
+                let tau = t - Float(k) / cps
+                if tau < from || tau > to { continue }
+                let a = mid + f(tau - 0.5 / cps), b = mid + f(tau + 0.5 / cps)
+                if abs(b - a) > 0.4 {
+                    let r0 = Int((min(a, b) + 0.5).rounded(.down)), r1 = max(r0, Int((max(a, b) + 0.5).rounded(.up)) - 1)
+                    for r in r0...r1 where r > railT && r < railB { put(now - k, r, b < a ? ch("/") : ch("\\"), c) }
+                } else {
+                    // a line in the lower half of a row is a "_" there; high in a row, it is a "_" in the row above
+                    let m = mid + f(tau), r = Int(m.rounded()), d = m - Float(r)
+                    let (rr, g) = d > 0.25 ? (r, ch("_")) : d < -0.25 ? (r - 1, ch("_")) : (r, flat)
+                    if rr > railT && rr < railB { put(now - k, rr, g, c) }
+                }
             }
-            if st.to == nil { put(now, mid + Int(lane.rounded()), ch("o"), strand) }
+        }
+        // bits of old strands drifting about, cut loose long ago
+        for k in 0..<w / 2 + 4 {
+            let s = Int(t) - k
+            var h = UInt32(truncatingIfNeeded: s &* 73_856_093) ^ 0x9E37_79B9
+            h = (h ^ (h >> 15)) &* 0x2C1B_3C6D; h ^= h >> 12
+            guard h % 5 == 0 else { continue }
+            let row = (Float(h >> 8 % 1000) / 1000 * 2 - 1) * span, tilt = (Float(h >> 20 % 100) / 100 - 0.5) * 0.8
+            let start = Float(s)
+            curve(from: start, to: start + Float(2 + h % 3), dust) { row + tilt * ($0 - start) }
+        }
+        func main(_ tau: Float) -> Float { span * (0.2 * sin(tau * 0.11) + 0.1 * sin(tau * 0.29 + 1)) }
+        // each bot has its own lane, above or below, and swings out to it slowly, with a little wander of its own
+        let lanes: [Float] = [-0.45, 0.45, -0.78, 0.78]
+        for st in strands {
+            let lane = lanes[st.bot % lanes.count] * span, swing = 9 * Float(pr), end = st.to ?? t
+            func off(_ tau: Float) -> Float {
+                let out = smooth(0, swing, tau - st.from) * smooth(0, swing, end - tau + (st.to == nil ? swing : 0))
+                return main(tau) + out * (lane + 0.25 * span * 0.3 * sin(tau * 0.37 + Float(st.bot)))
+            }
+            curve(from: st.from, to: end, hues[st.bot % hues.count], off)
+            if st.to == nil { put(now, Int((mid + off(t)).rounded()), ch("o"), hues[st.bot % hues.count]) }
+        }
+        curve(from: -.infinity, to: .infinity, white, flat: ch("="), main)
+        put(now, Int((mid + main(t)).rounded()), ch("@"), white)
+        for k in 0..<w { put(now - k, railT, ch("="), rail); put(now - k, railB, ch("="), rail) }
+        // under it, what each strand is: the bot's number and what it is doing, in its colour
+        let names = ["type": "TYPING", "goType": "TO DESK", "fetch": "FETCHING", "fix": "FIXING", "goHelp": "HELPING", "help": "HELPING",
+                     "chase": "CHASING", "detect": "SEARCHING", "found": "FOUND IT", "gather": "GATHERING", "deliver": "DELIVERING",
+                     "goBottle": "TO BOTTLE", "read": "READING", "toKelp": "TO KELP", "tangled": "TANGLED", "tend": "GARDENING",
+                     "goGarden": "TO GARDEN", "chat": "CHATTING", "meet": "MEETING", "await": "WAITING", "follow": "FOLLOWING",
+                     "sleep": "ASLEEP", "goSleep": "TO BED"]
+        let slot = w / max(bots.count, 1)
+        for (k, b) in bots.enumerated() {
+            let job = "\(b.task)".prefix { $0 != "(" }
+            let label = "\(k + 1) " + (b.idle ? "IDLE" : names[String(job)] ?? job.uppercased())
+            text(gx + 2 + k * slot, railB + 1, String(label.prefix(slot - 1)), hues[k % hues.count] * (b.idle ? 0.45 : 0.85))
         }
     }
 
