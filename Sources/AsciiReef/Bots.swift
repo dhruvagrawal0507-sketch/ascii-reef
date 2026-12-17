@@ -1356,6 +1356,7 @@ final class Workshop: Habitat {
     private var spk = V3.zero, spkVel = V3.zero
     private var spkJob: SparkJob = .rest(4)
     private var spkGoing: Float = 0
+    private var spkSide: Float = 0  // which way round a desk on this trip: picked at the first one in the way and kept, so it does not dither
     private var rollDir: Float = 1
     private var nextIdea: Float = 45
     /// where its face is turned: 0 is towards us
@@ -1957,8 +1958,9 @@ final class Workshop: Habitat {
             lightsOn = isDark(hourNow(t))
             if dayPart == .night {
                 nightFalls(&rng, atOnce: true)
-            } else if dayPart == .morning {
-                arrive(&rng)
+            } else {
+                dayBreaks(&rng)  // a new time picked in Options may follow a night: wake whoever was in bed
+                if dayPart == .morning { arrive(&rng) }
             }
             if lightsOn { dark = 1 }
         }
@@ -2115,8 +2117,25 @@ final class Workshop: Habitat {
         let dist = simd_length(d)
         spkGoing += dt
         // there, or stuck behind a desk long enough: call it there
-        if dist < near || spkGoing > 20 { spkVel *= max(0, 1 - dt * 3); spkGoing = 0; return true }
-        let want = d / dist * min(0.17 * Workshop.unit, dist * 0.7 + 0.03)
+        if dist < near || spkGoing > 20 { spkVel *= max(0, 1 - dt * 3); spkGoing = 0; spkSide = 0; return true }
+        var want = d / dist * min(0.17 * Workshop.unit, dist * 0.7 + 0.03)
+        // a desk in the way: the part that would roll into it turns sideways, so it goes round instead of stopping
+        for term in terminals {
+            var n = spk - term.pos; n.y = 0
+            let nl = simd_length(n)
+            if nl > sparkR + 0.3 * Workshop.unit || nl < 1e-4 { continue }
+            n /= nl
+            let into = simd_dot(want, n)
+            if into >= 0 { continue }
+            let side = V3(-n.z, 0, n.x)
+            if spkSide == 0 {
+                spkSide = simd_dot(side, d) < 0 ? -1 : 1
+                // not round the back of a desk that stands against the back wall, or round the front at the glass
+                let z = spk.z + spkSide * side.z * 0.5
+                if z < -0.6 || z > zFront - 0.55 { spkSide = -spkSide }
+            }
+            want += (side * spkSide + n) * -into
+        }
         spkVel += (want - spkVel) * min(1, dt * 1.4)
         return false
     }
@@ -2143,7 +2162,7 @@ final class Workshop: Habitat {
             default:
                 let away: Float = pileAt.x > 0 ? 1 : -1
                 spkJob = .goSleep(pileAt + V3(away * 0.55 * u, 0, -0.15 * u))
-                spkGoing = 0
+                spkGoing = 0; spkSide = 0
             }
         } else if case .goSleep = spkJob { spkJob = .rest(2) } else if case .sleep = spkJob { spkJob = .rest(2) }
         if !night, fishInView {
