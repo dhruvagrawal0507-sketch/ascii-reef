@@ -61,13 +61,12 @@ final class CellBuffer {
     }
 
     func clear() {
-        for i in 0..<count {
-            depth[i] = .greatestFiniteMagnitude
-            mat[i] = 0
-            oid[i] = 0
-            glyph[i] = 0
-            color[i] = .zero
-        }
+        // one fill per array: a loop over all five pays a copy-on-write check on every write
+        depth.withUnsafeMutableBufferPointer { $0.update(repeating: .greatestFiniteMagnitude) }
+        mat.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        oid.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        glyph.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        color.withUnsafeMutableBufferPointer { $0.update(repeating: .zero) }
     }
 
     /// One finished character at a projected point.

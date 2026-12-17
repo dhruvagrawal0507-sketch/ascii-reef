@@ -565,36 +565,45 @@ final class ReefScene {
 
     private func pack() {
         let n = cols * rows
-        for i in 0..<n {
-            let g = buf.glyph[i]
-            let c = buf.color[i]
-            cells[i * 4] = UInt8(clamp01(c.x) * 255)
-            cells[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
-            cells[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
-            cells[i * 4 + 3] = g > 32 && g < 127 ? g - 32 : 0
-            glowA[i] = c * ink(g)
-        }
+        let glyphs = buf.glyph, colors = buf.color
+        // through raw pointers: a write per cell into an array of the scene's pays a copy-on-write check otherwise
+        cells.withUnsafeMutableBufferPointer { cells in glowA.withUnsafeMutableBufferPointer { glowA in
+            for i in 0..<n {
+                let g = glyphs[i]
+                let c = colors[i]
+                cells[i * 4] = UInt8(clamp01(c.x) * 255)
+                cells[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
+                cells[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
+                cells[i * 4 + 3] = g > 32 && g < 127 ? g - 32 : 0
+                glowA[i] = c * ink(g)
+            }
+        } }
         // blur: wide across, narrow down (cells are twice as tall as wide)
         blurH(&glowA, &glowB, blurAcross.0)
         blurH(&glowB, &glowA, blurAcross.1)
         blurV(&glowA, &glowB, blurDown)
         blurV(&glowB, &glowA, blurDown)
-        for i in 0..<n {
-            let c = glowA[i]
-            glow[i * 4] = UInt8(clamp01(c.x) * 255)
-            glow[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
-            glow[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
-            glow[i * 4 + 3] = 255
-            let b = lit[i]
-            backdrop[i * 4] = UInt8(clamp01(b.x) * 255)
-            backdrop[i * 4 + 1] = UInt8(clamp01(b.y) * 255)
-            backdrop[i * 4 + 2] = UInt8(clamp01(b.z) * 255)
-            backdrop[i * 4 + 3] = 255
-        }
+        let blurred = glowA, light = lit
+        glow.withUnsafeMutableBufferPointer { glow in backdrop.withUnsafeMutableBufferPointer { backdrop in
+            for i in 0..<n {
+                let c = blurred[i]
+                glow[i * 4] = UInt8(clamp01(c.x) * 255)
+                glow[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
+                glow[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
+                glow[i * 4 + 3] = 255
+                let b = light[i]
+                backdrop[i * 4] = UInt8(clamp01(b.x) * 255)
+                backdrop[i * 4 + 1] = UInt8(clamp01(b.y) * 255)
+                backdrop[i * 4 + 2] = UInt8(clamp01(b.z) * 255)
+                backdrop[i * 4 + 3] = 255
+            }
+        } }
     }
 
-    private func blurH(_ src: inout [V3], _ dst: inout [V3], _ rad: Int) {
-        let k = 1 / Float(2 * rad + 1)
+    private func blurH(_ srcArray: inout [V3], _ dstArray: inout [V3], _ rad: Int) {
+        let k = 1 / Float(2 * rad + 1), rows = rows, cols = cols
+        // through raw pointers: this runs over every cell four times a frame
+        srcArray.withUnsafeBufferPointer { src in dstArray.withUnsafeMutableBufferPointer { dst in
         for r in 0..<rows {
             let o = r * cols
             var sum = V3.zero
@@ -604,10 +613,12 @@ final class ReefScene {
                 sum += src[o + min(c + rad + 1, cols - 1)] - src[o + max(c - rad, 0)]
             }
         }
+        } }
     }
 
-    private func blurV(_ src: inout [V3], _ dst: inout [V3], _ rad: Int) {
-        let k = 1 / Float(2 * rad + 1)
+    private func blurV(_ srcArray: inout [V3], _ dstArray: inout [V3], _ rad: Int) {
+        let k = 1 / Float(2 * rad + 1), rows = rows, cols = cols
+        srcArray.withUnsafeBufferPointer { src in dstArray.withUnsafeMutableBufferPointer { dst in
         for c in 0..<cols {
             var sum = V3.zero
             for r in -rad...rad { sum += src[min(max(r, 0), rows - 1) * cols + c] }
@@ -616,6 +627,7 @@ final class ReefScene {
                 sum += src[min(r + rad + 1, rows - 1) * cols + c] - src[max(r - rad, 0) * cols + c]
             }
         }
+        } }
     }
 
     /// The frame as plain text (for tests and curiosity).

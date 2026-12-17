@@ -2938,13 +2938,14 @@ final class Workshop: Habitat {
     private func sand(_ buf: CellBuffer, _ c: Int, _ r: Int, _ i: Int, _ time: Float) -> (UInt8, V3) {
         let cols = grid.cols
         let p = buf.par[i], zd = buf.depth[i]
-        let (sx, sz) = seabed.slope(p.x, p.z)
         let fade = smooth(12.5, 7.5, zd)
         if fade <= 0 { return (0, .zero) }
         let down = Float(r) + 0.5 - cam.cy
         let lip = r > 0 && down > 1.6 && zd < 7 && buf.mat[i - cols] == Mat.sand
             && buf.depth[i - cols] > zd * down / (down - 1) * 1.25 + 0.3
         guard c & 1 == 0 || lip else { return (0, .zero) }
+        // the slope only for the cells that get a grain: it takes four looks at the height of the sand
+        let (sx, sz) = seabed.slope(p.x, p.z)
         var b = 0.4 + 0.6 * vnoise(p.x * 1.25 + time * 0.07, p.z * 1.25 - time * 0.05)
         b *= clampf(0.62 + 4.5 * (0.7 * sx - 0.45 * sz), 0.12, 1.5)
         if lip { b = max(b, 0.7) * 1.25 }
@@ -3147,12 +3148,14 @@ final class Workshop: Habitat {
     func finish(_ buf: CellBuffer, backdrop: inout [V3], t: Float) {
         let cols = grid.cols, rows = grid.rows
         // the whole scene a stop brighter than the reef's colours: orange bots and sand read dim next to its white anemone
-        for i in 0..<buf.count { buf.color[i] *= 1.35 }
-        for i in 0..<buf.count where buf.mat[i] == Mat.screen {
-            backdrop[i] += V3(0.02, 0.06, 0.06) * (1 + dark)
-        }
-        // the pearl glows softly round itself
-        for i in 0..<buf.count where buf.mat[i] == Mat.pearl {
+        buf.color.withUnsafeMutableBufferPointer { col in for i in col.indices { col[i] *= 1.35 } }
+        let mats = buf.mat
+        for i in mats.indices where mats[i] == Mat.screen || mats[i] == Mat.pearl {
+            if mats[i] == Mat.screen {
+                backdrop[i] += V3(0.02, 0.06, 0.06) * (1 + dark)
+                continue
+            }
+            // the pearl glows softly round itself
             let c = i % cols, r = i / cols
             for dy in -1...1 {
                 for dx in -3...3 {
@@ -3175,11 +3178,14 @@ final class Workshop: Habitat {
         }
         guard dark > 0.01 else { return }
         // at night everything is a little dimmer, but the screens, the floodlights and what they light
-        for i in 0..<buf.count {
-            let m = buf.mat[i]
-            if m == Mat.screen || m == Mat.flood || m == Mat.pearl || m == Mat.clock { continue }
-            // the spark keeps all its light
-            buf.color[i] *= 1 - (m == Mat.spark ? 0 : 0.12) * dark
+        let dim = 1 - 0.12 * dark
+        buf.color.withUnsafeMutableBufferPointer { col in
+            for i in col.indices {
+                let m = mats[i]
+                // the spark keeps all its light
+                if m == Mat.screen || m == Mat.flood || m == Mat.pearl || m == Mat.clock || m == Mat.spark { continue }
+                col[i] *= dim
+            }
         }
         // asleep by the heap, the spark is a night light: a soft warm glow round it that breathes
         if case .sleep = spkJob {
