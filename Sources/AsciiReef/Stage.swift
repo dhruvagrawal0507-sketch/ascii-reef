@@ -254,7 +254,7 @@ final class StageControls: NSObject {
     private let botCountMenu = NSPopUpButton(frame: .zero, pullsDown: false)
     private let screenBox = NSButton(checkboxWithTitle: "Clock screen", target: nil, action: nil)
     private let readoutsBox = NSButton(checkboxWithTitle: "Readouts over the time", target: nil, action: nil)
-    private let graphBox = NSButton(checkboxWithTitle: "Graph under the time", target: nil, action: nil)
+    private let graphBox = NSButton(checkboxWithTitle: "Timeline under the time", target: nil, action: nil)
     private let swayBox = NSButton(checkboxWithTitle: "Sways in the water", target: nil, action: nil)
     private let sparkClockBox = NSButton(checkboxWithTitle: "Spark rolls over to check the time", target: nil, action: nil)
     private let timeMenu = NSPopUpButton(frame: .zero, pullsDown: false)

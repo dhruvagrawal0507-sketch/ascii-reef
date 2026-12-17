@@ -1468,11 +1468,11 @@ final class Workshop: Habitat {
     private var clockText = ""
     private var nextTick: Float = 0
     private let clockZ: Float = -1.7
-    /// the graph under the time, as a trader's chart: a price that moves every moment, one candle a second
-    /// (open, high, low, close), the price leaning towards how many of them are at their computers
-    private struct Candle { var o, h, l, c: Float }
-    private var price: Float = 0.5
-    private var candles = [Candle(o: 0.5, h: 0.5, l: 0.5, c: 0.5)]
+    /// the timeline under the time: one bright line for the workshop, and a strand off it for each job a bot takes on,
+    /// out while the job lasts and back in when it is done. A second is one cell across.
+    private struct Strand { let bot: Int; let from: Float; var to: Float? }
+    private var strands: [Strand] = []
+    private var busyFor: [Float] = [], idleFor: [Float] = []
     private var nextCheck: Float = 50
     /// where the screen is in cells this frame: its glass, from the top left
     private var glass = (x: 0, y: 0, w: 0, h: 0)
@@ -1981,15 +1981,19 @@ final class Workshop: Habitat {
         if !lightsOn && dark < 0.02 { litDesk = nil }
         // the time on the clock, as the Mac shows it: 12 or 24 hours
         nextTick -= dt
-        let typing = Float(bots.filter { if case .type = $0.task { return true } else { return false } }.count)
-        price += (0.3 + 0.5 * typing / Float(max(bots.count, 1)) - price) * 1.5 * dt + rng.range(-1, 1) * 0.35 * dt.squareRoot()
-        candles[candles.count - 1].h = max(candles[candles.count - 1].h, price)
-        candles[candles.count - 1].l = min(candles[candles.count - 1].l, price)
-        candles[candles.count - 1].c = price
+        if busyFor.count != bots.count { busyFor = Array(repeating: 0, count: bots.count); idleFor = busyFor; strands = [] }
+        for (k, b) in bots.enumerated() {
+            var busy = !b.idle
+            switch b.task { case .sleep, .goSleep, .offstage, .enter: busy = false; default: break }
+            if busy { busyFor[k] += dt; idleFor[k] = 0 } else { idleFor[k] += dt; busyFor[k] = 0 }
+            // a moment's pause between two jobs keeps the strand out; a glance away does not start one
+            let open = strands.lastIndex { $0.bot == k && $0.to == nil }
+            if open == nil && busyFor[k] > 1 { strands.append(Strand(bot: k, from: t - 1)) }
+            if let i = open, idleFor[k] > 2 { strands[i].to = t - 2 }
+        }
+        strands.removeAll { ($0.to ?? t) < t - 300 }
         if nextTick <= 0 {
             nextTick = 1
-            candles.append(Candle(o: price, h: price, l: price, c: price))
-            if candles.count > 200 { candles.removeFirst(candles.count - 200) }
             let f = DateFormatter()
             let twelve = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: Locale.current)?.contains("a") ?? true
             f.dateFormat = twelve ? "h:mm" : "HH:mm"
@@ -2582,7 +2586,7 @@ final class Workshop: Habitat {
         // a square of a figure is a whole number of rows, so the figures stay sharp
         let pr = max(1, Int((Float(rows) * 0.105 / 7).rounded()))
         let pc = max(1, Int((Float(pr) * grid.cellAspect).rounded()))
-        let graphH = cfg.graph ? 6 * pr : 0
+        let graphH = cfg.graph ? 7 * pr : 0
         // room for "88:88" and a margin each side
         let gw = 31 * pc
         let gh = (cfg.readouts ? 2 : 1) + 7 * pr + (cfg.graph ? 1 + graphH : 0) + 1
@@ -2651,21 +2655,31 @@ final class Workshop: Habitat {
         }
         y += 7 * pr + 1
         guard cfg.graph else { return }
-        // the chart: a candle a second, the newest on the right and still moving, on a faint grid
-        let w = gw - 4
-        for k in 0..<w {
-            for row in 0..<graphH where k % 4 == 0 || row == graphH - 1 { put(gx + 2 + k, y + row, ch("."), orange * 0.18) }
+        // the timeline: now is on the right, a second a cell, on a faint grid that moves with it
+        let w = gw - 4, now = gx + 2 + w - 1, mid = y + graphH / 2
+        let main = rgb(255, 175, 70), strand = rgb(255, 125, 50)
+        for k in 0..<w where (Int(t) - k) % 6 == 0 {
+            for row in 0..<graphH { put(now - k, y + row, ch("."), orange * 0.16) }
         }
-        // it fits itself to the candles in view
-        let shown = candles.suffix(w / 2)
-        let lo = shown.map(\.l).min() ?? 0, hi = max(shown.map(\.h).max() ?? 1, lo + 0.1)
-        func row(_ v: Float) -> Int { min(max(Int((hi - v) / (hi - lo) * Float(graphH - 1) + 0.5), 0), graphH - 1) }
-        for (k, c) in shown.enumerated() {
-            let x = gx + 2 + w - 2 * (shown.count - k)
-            let tint = c.c >= c.o ? rgb(90, 235, 120) : rgb(255, 85, 70)
-            for rr in row(c.h)...row(c.l) { put(x, y + rr, ch("|"), tint * 0.75) }
-            let top = row(max(c.o, c.c)), bottom = row(min(c.o, c.c))
-            for rr in top...bottom { put(x, y + rr, top == bottom ? ch("+") : ch("#"), tint) }
+        // a pulse runs along the main line, out of the past into now
+        for k in 0..<w { put(now - k, mid, ch("="), main * (0.62 + 0.38 * max(0, sin((Float(k) * 0.35 + t * 3)))) ) }
+        put(now, mid, ch("@"), main)
+        // each bot has its own lane above or below; it swings out over a few seconds and back the same way
+        let lanes: [Float] = [-2, 2, -3, 3]
+        for st in strands {
+            let lane = lanes[st.bot % lanes.count] * Float(pr), swing = 1.4 * abs(lane)
+            let end = st.to ?? t
+            func off(_ tau: Float) -> Float { lane * smooth(0, swing, tau - st.from) * smooth(0, swing, end - tau + (st.to == nil ? swing : 0)) }
+            for k in 0..<w {
+                let tau = t - Float(k)
+                if tau < st.from || tau > end { continue }
+                let a = off(tau - 0.5), b = off(tau + 0.5)
+                let g = strokeGlyph(1, (b - a) * grid.cellAspect)
+                // the rows this cell's piece of the curve passes through, not counting where the next piece starts
+                let r0 = Int((min(a, b) + 0.5).rounded(.down)), r1 = max(r0, Int((max(a, b) + 0.5).rounded(.up)) - 1)
+                for r in r0...r1 where r != 0 { put(now - k, mid + r, g, strand * 0.85) }
+            }
+            if st.to == nil { put(now, mid + Int(lane.rounded()), ch("o"), strand) }
         }
     }
 
